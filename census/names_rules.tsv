@@ -1,0 +1,11 @@
+address	name	state	evidence
+0x00130864	CircuitViolationTick	V	0x130EAC tail-calls it (generated ppu_006.cpp:49562); compares the clock 0x100DB35C with car+0xFC and disqualifies via 0x12BBE0 at 0x130CD0 (reason 17) and 0x130EA4 (reason 5); docs/re/no_progress_dq.md
+0x00130EAC	CarRulesTick	V	Per-car race rules tick: calls 0x12FA50 (0x130FB4), 0x1305FC (0x130FBC), then 0x130864 (0x130FD8); the same address is hle_penalties.cpp penalty_flags_hook
+0x0012BBE0	DisqualifyCar	V	car in r3, reason in r4; stores r4 at car+0xF6 (0x12BCD0 stb r4,246), sets car+0xF0 bit 8 (0x12BC44/0x12BC4C) and car+0x68 |= 0x0C000000 (0x12BCC4-0x12BCCC)
+0x000C050C	ResetRaceClock	V	Zeroes 0x100DB35C (TOC -26928 -> 0x100DB35C, store at 0xC052C) when r3 == 1 and r4 == 0xFFFF
+0x000C181C	AnyCarPending	I	0x130864 calls it at 0x1308AC and requires 0; walks the car list skipping cars by bit 1 of +0x64, +0xEC bit 0 and +0x68 pit state (0xC1858-0xC18A0)
+0x100DB35C	RaceClockTicks	V	TOC slot 0x7096BC; elapsed versus car+0xFC at 0x130A3C/0x130A40, 0x130BF0/0x130BF4, 0x130D20/0x130D24
+0x10041BA4	TicksPerSecond	V	Read as C at 0x130A34 (TOC -23196); 50.025 in the image, 60.241 at run time in the browser; seconds per tick at 0x10041BA8 is 1/C (0.01660)
+0x10041BA8	SecondsPerTick	V	Read as A at 0x130A10 (TOC -23200); used with C to turn a duration in seconds into ticks: int((A*0.5 + B) * C)
+0x100DB3B8	TrackLogic	V	World object: ld32 at 0x130888; +0x1AC0 (6848) gates the rule (0x1309F4), +0x1A58 holds the session bits (0x130A80)
+0x100DB368	CircuitViolationMode	U	0x130864 ANDs (this == 0) with bit 1 of car+0x64 at 0x1308D0-0x1308E0 to pick the 10 s branch at 0x130A04; no writer found

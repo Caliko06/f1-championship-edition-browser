@@ -1,0 +1,3 @@
+address	name	state	evidence
+0x004EEE18	WaitRsxFifoReference	V	EBOOT 0x4EF06C-0x4EF074 sleeps 30 us, 0x4EF0A8 reads FIFO control reference, 0x4EF0AC-0x4EF0B8 compares and polls; generated ppu_033.cpp:32575
+0x00551228	WaitJobQueueCompletion	V	EBOOT 0x55122C-0x55126C takes minimum of queue and six worker counters, 0x551270-0x551274 polls until minimum reaches requested job; generated ppu_036.cpp:15298, race profile 6-8% of main samples

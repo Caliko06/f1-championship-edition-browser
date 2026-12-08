@@ -1,0 +1,197 @@
+path	state	regions
+src/.gitignore	modified	out/; generated_online/
+src/CMakeLists.txt	modified	project; endif; set; target_include_directories; target_compile_options; if; function
+src/GEOMETRY_HLE_HANDOFF.md	dropped	-
+src/GEOMETRY_JOB.md	dropped	-
+src/PROGRESS.md	dropped	-
+src/README.md	dropped	-
+src/STEAM_DECK_HANDOFF.md	dropped	-
+src/cmake/linux-zig.cmake	dropped	-
+src/cmake/pkg-config.cmd	dropped	-
+src/cmake/windows-llvm-mingw.cmake	dropped	-
+src/cmake/zig-ar.cmd	dropped	-
+src/cmake/zig-cc.cmd	dropped	-
+src/cmake/zig-cxx.cmd	dropped	-
+src/cmake/zig-ranlib.cmd	dropped	-
+src/content_manager.ini	dropped	-
+src/generated/spu/spu_aot_000.cpp	dropped	-
+src/generated/spu/spu_aot_001.cpp	dropped	-
+src/generated/spu/spu_aot_002.cpp	dropped	-
+src/generated/spu/spu_aot_table.cpp	dropped	-
+src/generated/spu/spu_aotc_000.cpp	dropped	-
+src/generated/spu/spu_aotc_001.cpp	dropped	-
+src/ghidra/scripts/ExportDecomp.java	dropped	-
+src/launcher/embed.cmake	dropped	-
+src/launcher/environments/Golden_Hour/EnvironmentSettings.txt	dropped	-
+src/launcher/environments/Golden_Hour/PostEffects.txt	dropped	-
+src/launcher/environments/Golden_Hour/Preset.txt	dropped	-
+src/launcher/environments/Overcast/EnvironmentSettings.txt	dropped	-
+src/launcher/environments/Overcast/PostEffects.txt	dropped	-
+src/launcher/environments/Overcast/Preset.txt	dropped	-
+src/launcher/environments/README.txt	dropped	-
+src/launcher/f1ce_launcher.cpp	dropped	-
+src/launcher/f1ce_launcher.ico	dropped	-
+src/launcher/f1ce_launcher.manifest	dropped	-
+src/launcher/f1ce_launcher.rc	dropped	-
+src/launcher/ini.cpp	dropped	-
+src/launcher/ini.h	dropped	-
+src/launcher/input_page.cpp	dropped	-
+src/launcher/input_page.h	dropped	-
+src/launcher/logo.png	dropped	-
+src/launcher/options.cpp	dropped	-
+src/launcher/options.h	dropped	-
+src/launcher/ui.cpp	dropped	-
+src/launcher/ui.h	dropped	-
+src/launcher/version.h	dropped	-
+src/launcher/wheel_device.cpp	dropped	-
+src/launcher/wheel_device.h	dropped	-
+src/launcher/wheel_page.cpp	dropped	-
+src/launcher/wheel_page.h	dropped	-
+src/launcher/wheel_tab.cpp	dropped	-
+src/launcher/wheel_tab.h	dropped	-
+src/launcher/wheels/Fanatec CSL DD ClubSport.ini	dropped	-
+src/launcher/wheels/Logitech G25.ini	dropped	-
+src/launcher/wheels/Logitech G27.ini	dropped	-
+src/launcher/wheels/Logitech G29.ini	dropped	-
+src/launcher/wheels/Logitech G920.ini	dropped	-
+src/launcher/wheels/MOZA R5 R9 R12 R16 R21.ini	dropped	-
+src/launcher/wheels/PXN V9 V10 V12.ini	dropped	-
+src/launcher/wheels/Thrustmaster T150 TMX.ini	dropped	-
+src/launcher/wheels/Thrustmaster T300 TX T248.ini	dropped	-
+src/launcher/wheels/Thrustmaster T500RS.ini	dropped	-
+src/launcher/wheels/Thrustmaster TX Ferrari SF1000.ini	dropped	-
+src/linux/AppRun	dropped	-
+src/linux/Dockerfile	dropped	-
+src/linux/build.sh	dropped	-
+src/linux/build_from_windows.sh	dropped	-
+src/linux/f1ce-recomp.desktop	dropped	-
+src/linux/make_appimage.py	dropped	-
+src/pgo/f1ce.profdata	dropped	-
+src/pgo/f1ce_llvm22.profdata	dropped	-
+src/pit_input.txt	dropped	-
+src/runtime/ai_skill.cpp	same	-
+src/runtime/car_log.cpp	modified	(top)
+src/runtime/core.cpp	modified	(top); watch_store; t_self; log_msg; futex_wait; futex_wake_all; line_wait_thread_exit; ppu_spin; set_thread_name; commit; init; install_fault_handler; gstr_write; thread_body; raise_thread_priority; lower_thread_priority; limit_cpus; start_watchdog
+src/runtime/flags_known.inc	ours	-
+src/runtime/fs.cpp	modified	(top); stdfs; enum : s32; struct File; write_stat; fs_host_path; open; read; write; lseek; stat; fstat; opendir; mkdir; rename; rmdir; truncate; ftruncate
+src/runtime/geom_native_job.cpp	modified	(top); geom_nj_kept
+src/runtime/geom_op0.cpp	modified	(top); struct Op0
+src/runtime/geom_skin_job.cpp	modified	(top); t_skip_pos; sat4
+src/runtime/grid.cpp	dropped	-
+src/runtime/hle_ai.cpp	same	-
+src/runtime/hle_aidrive.cpp	same	-
+src/runtime/hle_aspect.cpp	same	-
+src/runtime/hle_boot.cpp	modified	(top); g_skip; boot_init_hook; boot_attract_hook
+src/runtime/hle_camera.cpp	modified	(top); playercam_update_hook
+src/runtime/hle_cubemap.cpp	modified	g_interval; cube_scene_hook
+src/runtime/hle_discord.cpp	dropped	-
+src/runtime/hle_environment.cpp	dropped	-
+src/runtime/hle_frontend.cpp	modified	(top); kLuaLoadBuffer; canShowQuit; end; patchLifecycle; patchMenu; patchNavigation; g_log; g_print; patch_source; guest_string; run_lua; lua_script_loaded; lua_script_ran; lua_throw_hook; lua_os_getenv_hook; lua_print_hook
+src/runtime/hle_gcm.cpp	modified	(top); set_thread_name; std::atomic<u32> g_rsx_acquire_ea; rq_upload; render_loop; flush_pending; rsx_parse; rsx_thread; io_offset_to_ea; put_written; rsx_ref_wait
+src/runtime/hle_geom.cpp	modified	(top); geom_op_prof; struct Queue; nj_handler; std::atomic<u64> g_jobs; struct Pool; bigger_block; job_queue_hook; geom_hle_add; geom_hle_run; geom_hle_dump; geom_hle_report
+src/runtime/hle_gfxopts.cpp	modified	crowd_hook; car_lod_hook
+src/runtime/hle_handling.cpp	same	-
+src/runtime/hle_joblist.cpp	same	-
+src/runtime/hle_lzss.cpp	ours	-
+src/runtime/hle_mfd.cpp	modified	mfd_mode; mfd_controller_tick; mfd_key_abs; mfd_pad_filter
+src/runtime/hle_misc.cpp	modified	HLE_FUNC(cellPadGetInfo); quick_race_overrides; HLE_FUNC(cellPadGetData); HLE_FUNC(cellPadSetSensorMode)
+src/runtime/hle_net.cpp	modified	(top); sysutil_post_event; kDefaultPort; is_broadcast; recv_all; frame; send_frame; room_member; room_start; struct Net; deliver; send_packet; room_reader; join_room; env_or; net_init_once; write_addr; HLE_FUNC(socket); HLE_FUNC(socketclose); do_recv; HLE_FUNC(sceNpUtilCmpNpId)
+src/runtime/hle_online_qa.cpp	ours	-
+src/runtime/hle_penalties.cpp	same	-
+src/runtime/hle_physics.cpp	modified	shake_frame_probe; wheel_update_hook
+src/runtime/hle_quickrace.cpp	modified	(top); parse; set_string; get_string; quick_race_overrides
+src/runtime/hle_replay.cpp	same	-
+src/runtime/hle_rumble.cpp	same	-
+src/runtime/hle_savedata.cpp	modified	(top); g_scratch; epoch_seconds; dir_info; list_dirs; run_dir; run_list; run_auto; run_delete
+src/runtime/hle_skipfn.cpp	same	-
+src/runtime/hle_spurs.cpp	modified	g_worker_wid; struct Workload; struct SpursState; SpursState g_sp; std::atomic<u64> g_worker_busy[8]; others_waiting; spu_worker; spurs_workers_on_queue; spurs_watchdog_report; HLE_FUNC(cellSpursGetInfo); HLE_FUNC(cellSpursAddWorkload); g_task_idle; task_thread; start_task; queue_op
+src/runtime/hle_sys.cpp	modified	(top); HLE_FUNC(sys_ppu_thread_exit); HLE_FUNC(sys_game_process_exitspawn); struct LwMutex; lw_get; HLE_FUNC(sys_lwmutex_create); HLE_FUNC(sys_lwmutex_destroy); HLE_FUNC(sys_lwmutex_lock); HLE_FUNC(sys_mempool_create); HLE_FUNC(cellSysmoduleLoadModule)
+src/runtime/hle_usbd.cpp	modified	usbd_thread
+src/runtime/host.h	modified	(top); struct PadState; init
+src/runtime/host_null.cpp	modified	init
+src/runtime/host_sdl.cpp	dropped	-
+src/runtime/host_web.cpp	ours	-
+src/runtime/input_config.h	same	-
+src/runtime/kernel.h	modified	(top); extern bool g_log_trace; extern std::atomic<bool> g_rsx_starting; USER_SIZE; RSX_LOCAL_SIZE; readable
+src/runtime/lineup.cpp	dropped	-
+src/runtime/loader.cpp	modified	(top); load_elf; spawn_sibling; limit_cpus; main
+src/runtime/lv2.cpp	modified	mutex_unlock; struct Cond; timer_thread; SYS(cond_wait); SYS(cond_signal); SYS(cond_signal_all)
+src/runtime/lv2_fs.h	modified	stat
+src/runtime/mods.cpp	dropped	-
+src/runtime/mods.h	dropped	-
+src/runtime/overlay.cpp	dropped	-
+src/runtime/overlay.h	same	-
+src/runtime/ppu_runtime.h	modified	(top); s64; extern u8* g_base; gmem; ld8; watch_store; ld64le; guest_written; ppu_stdcx; rotl32x; template <typename T>; set_cr_cmp; set_cr_fcmp; ppu_get_cr; ppu_set_cr; ppu_get_xer; ppu_set_xer; ppu_trap_cond; ppu_fctiw; ppu_fctid; ppu_mtfsf; ppu_mtfsfi; ppu_mcrfs; ppu_fp_rc
+src/runtime/practice_ghost.cpp	ours	-
+src/runtime/practice_ghost.h	ours	-
+src/runtime/rsx.cpp	modified	(top); init; zpass_service
+src/runtime/rsx.h	modified	namespace rsx; hud_rect
+src/runtime/rsx_common.cpp	modified	(top); g_vtx_gpu; g_shader_vk; mem_fingerprint; mem_mark_rendered; masked_assign; vp_src; translate_vp; translate_fp; shader_cache_dir; db_record; load_program_db; aniso_want; trilinear_filter; zpass_value; method_2d_inline; nv0039_transfer
+src/runtime/rsx_common.h	modified	mem_mark_rendered; extern bool g_vtx_gpu; db_record; extern bool g_shader_vk
+src/runtime/rsx_draw_shared.inl	modified	struct IdxEntry; std::unordered_map<u64, IdxRegion> g_idx_regions; template <class V> struct PtrCache; PtrCache<IdxRegion> g_idx_regions_ptr; evict_slice; evict_index_caches; setup_attrs_gpu; gather_indices
+src/runtime/rsx_gl.cpp	modified	(top); gfx_skip_program; namespace; load_gl; struct Surface; g_square_write_seq; srgb_write; g_bound_tex; bind_tex2d; delete_tex; std::unordered_map<u64, Surface> g_surface_spare; get_surface; msaa_samples; ensure_ms; resolve_ms; get_depth; dump_surface; write_back_pending; write_back_start; bind_target; struct Program; uniform_cached; std::unordered_map<u64, std::pair<GLuint, FPInfo; g_compile_us; start_preload; g_start_us; setup_program; keep_programs; g_vp_gen; precompile_programs; get_program; struct VtxEntry; std::unordered_map<u64, VtxEntry> g_vtx_cache; arena; heap_end_frame; struct RegionEntry; std::unordered_map<u64, RegionEntry> g_regions; std::unordered_map<u64, TexEntry> g_textures; evict_textures; tex_gpu; upload_texture; cube_texture; upload_vertex_texture; wrap_mode; struct StreamRing; ring_init; ring_alloc; heap_init; g_idx_rebind; iarena_init; iring_alloc; idx_stream; idx_store; convert_attr; heap_copy_begin; RING_SEG; apply_state; draw; clear; gl_init_once; method_2d; struct ZPassState; zpass_query; zpass_close_span; zpass_enable; zpass_resolve; present_pass; overlay_pass; report; upload_words; method; flip
+src/runtime/rsx_null.cpp	modified	(top); namespace rsx
+src/runtime/rsx_vk.cpp	dropped	-
+src/runtime/rsx_vk_spirv.cpp	dropped	-
+src/runtime/self_decrypt.cpp	same	-
+src/runtime/self_decrypt.h	same	-
+src/runtime/spu.cpp	modified	(top); dma_count; SPUThread::dma; SPUThread::run_list
+src/runtime/spu.h	same	-
+src/runtime/spu_ops.h	modified	(top); I8(u32); struct SpuLocal; OP(selb); shufb_v; OP(hlgti); sat4; OP(csflt); OP(cuflt)
+src/runtime/spu_pm.cpp	modified	spurs_workers_on_queue; wait_jobs
+src/runtime/tt_probe.cpp	ours	-
+src/runtime/vmx.h	modified	(top); F(const); lvx; stvx; lvlx; lvrx; vsel; vnmsubfp; vminfp; vctsxs; vctuxs; vsumsws; vperm; vsldoi; vmrghw; vmrglw; vmrglb
+src/runtime/wasm_compat.h	ours	-
+src/runtime/webgl2_dxt.h	ours	-
+src/runtime/webgl2_shader.h	ours	-
+src/runtime/wheel_config.h	dropped	-
+src/runtime/wheel_joys.h	dropped	-
+src/runtime/wheel_sdl.cpp	dropped	-
+src/tools/blender_decals.py	dropped	-
+src/tools/content_manager.py	dropped	-
+src/tools/dbg_runs.sh	same	-
+src/tools/deck_bench.sh	dropped	-
+src/tools/dynamics.py	dropped	-
+src/tools/entities.py	dropped	-
+src/tools/flicker_check.py	same	-
+src/tools/frames_to_png.py	same	-
+src/tools/functions.py	same	-
+src/tools/gif_frames.py	same	-
+src/tools/gtf.py	dropped	-
+src/tools/img_compare.py	same	-
+src/tools/img_side_by_side.py	same	-
+src/tools/linux_sysroot.py	dropped	-
+src/tools/luadis.py	same	-
+src/tools/menu_test.sh	same	-
+src/tools/nid_names.txt	same	-
+src/tools/peek.py	same	-
+src/tools/pgo_train.sh	dropped	-
+src/tools/pkgconfig.py	dropped	-
+src/tools/ppc.py	same	-
+src/tools/ps3elf.py	same	-
+src/tools/ptbr_blf.py	dropped	-
+src/tools/race_test.sh	dropped	-
+src/tools/recomp.py	modified	(top); call_target; generate; translate; __init__; build_bounds; write
+src/tools/season_pack.py	dropped	-
+src/tools/sg.py	dropped	-
+src/tools/spu.py	same	-
+src/tools/spu_aot.py	modified	(top); existing_blocks
+src/tools/spu_blocks.bin.z	ours	-
+src/tools/spu_elf.py	dropped	-
+src/tools/spu_native_fn.py	same	-
+src/tools/wad.py	modified	(top); name_hash
+src/tools/wad_names.py	dropped	-
+src/tools/wad_names.txt	dropped	-
+src/tools/wad_names_merge.py	dropped	-
+src/wasm/data.cmake	ours	-
+src/wasm/data_boot.js	ours	-
+src/wasm/data_index.cpp	ours	-
+src/wasm/data_index.h	ours	-
+src/wasm/data_probe.cpp	ours	-
+src/wasm/data_range.cpp	ours	-
+src/wasm/data_range.h	ours	-
+src/wasm/index.html	ours	-
+src/wasm/online_warm.json	ours	-
+src/wasm/pre_node.js	ours	-
+src/wasm/pre_web.js	ours	-
+src/wasm/seed_profiles.json	ours	-

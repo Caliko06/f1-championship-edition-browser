@@ -1,0 +1,12 @@
+symbol	location	what	state	evidence
+host::PadState.rx/ry default 0x80	src/runtime/host.h:8	right stick centre is 128	V	sed -n host.h struct PadState
+hle_camera orbit x/yaw	src/runtime/hle_camera.cpp:221-226	x=(rx-128)/127, dead 0.15, yaw=x*pi (x=+1 -> 180 deg, car front); pitch=-y*pi/4	V	sed -n 215,230p hle_camera.cpp
+player_speed()	src/runtime/hle_mfd.cpp:298	m/s from car+0x3C0 (ctrl+0x220->+0x1C or ctrl+0x160->+0x24); -1 when no car	V	sed -n 296,312p hle_mfd.cpp
+player_driving()	src/runtime/hle_mfd.cpp:294	controller_update_hook 0x3574C0 r4 seen within 250 ms	V	grep hle_mfd.cpp
+mfd_key_tyre/tc/abs	src/runtime/hle_mfd.cpp:316-327	global-namespace queues drained by mfd_pad_filter only while active_driving	V	sed -n 310,330p + 345-420
+MfdMode default	src/runtime/hle_mfd.cpp:36	F1CE_HOST_WEB build: full unless F1CE_ONTRACK_MFD=0/off/false; online image: off	V	this commit
+host::pad_rumble callers	src/runtime/hle_rumble.cpp:38,160	large 0..1 (x F1CE_RUMBLE strength), small 0 or strength; (0,0) 200 ms after updates stop	V	sed -n 30,40p;150,162p hle_rumble.cpp
+overlay_pass texel mapping	src/runtime/rsx_gl.cpp:3654-3711	texelFetch(ivec2(fragX, h-0.5-fragY)) over the window, premult blend ONE/ONE_MINUS_SRC_ALPHA, re-upload only on serial change	V	sed -n 3650,3712p rsx_gl.cpp
+overlay::Image layout	src/runtime/overlay.h:12-16	px premultiplied RGBA8 bytes R,G,B,A, top row first	V	overlay.h
+g_keys layout	src/runtime/host_web.cpp	0..22 pad keys, 23..27 I J K L B (camMap), 40..44 F3 F5 Shift+F5 F6 F7 counters	V	this commit
+g_rumble packing	src/runtime/host_web.cpp	large u8 | small u8 << 8 | seq u16 << 16, read by web_listen_pads rumbleTick	V	this commit

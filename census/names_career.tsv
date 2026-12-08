@@ -1,0 +1,12 @@
+address	name	state	evidence
+0x0024D8D0	LuaRunCareer	V	EBOOT Lua registration 0x6E1E40 points to descriptor 0x6ECEA0; call at 0x24D8E4 enters 0x249CE4; generated ppu_013.cpp:44746
+0x00249CE4	RunCareer	V	Called by LuaRunCareer at 0x24D8E4; EBOOT TOC loads at 0x249DA4, 0x249DD4 and 0x249E00 resolve to the Career game, Confirm and MemoryCardPS3 graphs; generated ppu_013.cpp:40441
+0x0024E3D4	LuaStartCareer	V	EBOOT Lua registration 0x6E08BC points to descriptor 0x6ED030; function resolves career.bin through its TOC at 0x24E4D0; generated ppu_013.cpp:45657
+0x00270E38	LuaIsAdvanceEnabled	V	EBOOT Lua registration: name string 0x1000ACC0 ("IsAdvanceEnabled") at file 0x754B54, descriptor 0x6EE1B0 -> fn 0x270E38; career/Menu.lua uses it for the ADVANCE TIME item; generated ppu_015.cpp:9033
+0x002B1D40	CareerAdvanceEnabledCheck	V	Called by 0x270E38. True when obj1[+8]!=0 (obj1=[TOC-7036]=[0x70D5BC]) or 0x28F044(list [0x70CFD8]) !=0 or 0x252DDC([0x70D5B8],0x21) !=0 or obj2[+4]>0x12 (obj2=[0x70D5B8]); run 2026-12-02: obj1[+8]=0, obj2[+4]=1 before and after arranging; the second input (0x28F044, arranged-trial count) turns it on once the contract is signed (runs m1/m3: notice type 17, then ADVANCE TIME -> GO TO TRIAL); ppu_018.cpp:11994
+0x0028F044	RecruitmentCountArranged	V	Walks the notice map at [0x70CFD8]+4 (Dinkumware tree: node +12 key, +16 notice, +21 isnil) and counts notices whose type (vtable slot +16) is 17 or 18; disasm 0x28F0B0/0x28F0DC
+0x0028EB78	GetRecruitment	V	lwz r3,-8544(r2) = [0x70CFD8], the recruitment object
+0x0027337C	LuaJobSelect	V	Lua job:Select (table 0x754C14 -> desc 0x6EE340); calls 0x28FDB8(recruitment, notice) and stores the returned notice in the userdata; Offer.lua onSelect calls it when the contract is signed
+0x00273604	LuaJobIsTrial	V	notice type == 11 (cmpwi at 0x273648); type fn of a trial notice is 0x2AD18C (li r3,11)
+0x00273678	LuaJobIsArranged	V	notice type == 17 (cmpwi at 0x2736BC); run m1 2026-12-02: after signing, the Toro Rosso notice has vtable 0x10046238, type fn 0x2B4FAC (li r3,17)
+0x00252DDC	ScheduleHasType	V	Walks the std::list at obj+20 (node +8 item, item+4 object) for an object of type r4; IsAdvanceEnabled asks obj2=[0x70D5B8] for type 0x21; run m1: signing adds an item of type 2 (fn 0x2AD5B4)

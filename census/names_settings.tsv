@@ -1,0 +1,23 @@
+site	name	state	evidence
+offline.wad Options/DrivingAids.lua	MEN_DA_SA -> game.steeringassistance(gPlayer[,v])	V	python3 tools/luadis.py <disc>/offline.wad Options/DrivingAids.lua: function [3] is GETGLOBAL 'game' GETTABLE R1 R1 'steeringassistance' with optional value (getter/setter); mTitle MEN_DA_SA is set on Menu.mSteeringAssistance
+offline.wad Options/DrivingAids.lua	MEN_DA_BA -> game.brakingassistance(gPlayer[,v])	V	same dump: function [4] GETTABLE 'brakingassistance'; mTitle MEN_DA_BA on Menu.mBrakingAssistance
+offline.wad Options/DrivingAids.lua	MEN_DA_SC -> game.stabilitycontrol(gPlayer[,v])	V	same dump: function [5] GETTABLE 'stabilitycontrol'; mValueMappings VAR_OFF/VAR_WEAK/VAR_MEDIUM/VAR_STR -> game.stability_off/_weak/_medium/_strong; mTitle MEN_DA_SC on Menu.mStabilityControl
+offline.wad Options/DrivingAids.lua	MEN_DA_VA -> game.virtualracingline(gPlayer,v) + game.braketurnapexmarkers(gPlayer,v)	V	same dump: function [7] turns one on and the other off (1.0 racing line, 2.0 brake/turn/apex markers, 0 off); mValueMappings VAR_OFF/VAR_VRL/VAR_BTAM; mTitle MEN_DA_VA on Menu.mVisualAids
+offline.wad Options/DrivingAids.lua	MEN_DA_SR -> game.spinrecovery(gPlayer[,v])	V	same dump: function [9] GETTABLE 'spinrecovery'; mTitle MEN_DA_SR on Menu.mSpinRecovery
+offline.wad Options/DrivingAids.lua	MEN_CSU_B_ALB -> game.antilockbrakes(gPlayer[,v])	V	same dump: function [10] GETTABLE 'antilockbrakes'; mTitle MEN_CSU_B_ALB on Menu.mAntiLockBrakes
+offline.wad Options/DrivingAids.lua	MEN_DA_G -> game.gearboxmode(gPlayer[,v])	V	same dump: function [6] GETTABLE 'gearboxmode'; mValueMappings VAR_AUT/VAR_MAN -> game.gearsautomatic/gearsmanual; mTitle MEN_DA_G on Menu.mGearBox
+offline.wad Options/ScreenLayout.lua	MEN_SL_PF -> game.hudposition	V	python3 tools/luadis.py <disc>/offline.wad Options/ScreenLayout.lua: Menu.mPosition gets mTitle MEN_SL_PF and setGetFunction = game.hudposition
+offline.wad Options/ScreenLayout.lua	MEN_SL_CI -> game.hudcornerindicators	V	Menu.mCorners -> MEN_SL_CI, setGetFunction game.hudcornerindicators
+offline.wad Options/ScreenLayout.lua	MEN_SL_LC -> game.hudlapcounter	V	Menu.mLapCounter -> MEN_SL_LC, setGetFunction game.hudlapcounter
+offline.wad Options/ScreenLayout.lua	MEN_SL_F -> game.hudflags	V	Menu.mFlags -> MEN_SL_F, setGetFunction game.hudflags
+offline.wad Options/ScreenLayout.lua	MEN_SL_LT -> game.hudlaptime	V	Menu.mLapTime -> MEN_SL_LT, setGetFunction game.hudlaptime
+offline.wad Options/ScreenLayout.lua	MEN_SL_CC -> game.hudcarcondition	V	Menu.mCarCondition -> MEN_SL_CC, setGetFunction game.hudcarcondition
+offline.wad Options/ScreenLayout.lua	MEN_SL_FI -> game.hudfuelwear	V	Menu.mFuelWear -> MEN_SL_FI, setGetFunction game.hudfuelwear
+offline.wad Options/ScreenLayout.lua	MEN_SL_PI -> game.hudpitrequest	V	Menu.mPitRequest -> MEN_SL_PI, setGetFunction game.hudpitrequest
+offline.wad Options/ScreenLayout.lua	MEN_SL_D -> game.huddashboard	V	Menu.mDashboard -> MEN_SL_D; mValueMappings VAR_OFF/VAR_AST/VAR_FULL -> game.huddashboardnone/_assists/_full; function [1] is the getter/setter game.huddashboard
+offline.wad Options/ScreenLayout.lua	MEN_SL_LD -> game.hudmechanical	V	Menu.mDynamics -> MEN_SL_LD, setGetFunction game.hudmechanical
+offline.wad Options/ScreenLayout.lua	MEN_SL_CM -> game.hudcircuitmap	V	Menu.mCircuitMap -> MEN_SL_CM; mValueMappings -> game.hudmapstatic/hudmapdynamic/hudmapnone
+offline.wad Options/ScreenLayout.lua	MEN_DS_SU -> game.hudspeedunits	V	Menu.mSpeedUnits -> MEN_DS_SU; mValueMappings -> game.hudspeedmph/hudspeedkmh; function [2] getter/setter game.hudspeedunits
+offline.wad Options/ScreenLayout.lua	game.add_savedata_changes(Menu:getNumChanged()): settings are saved through the profile	V	function [17] (line 359): the screen's confirm branch (r0 == 1) plays sfx.accept, calls game.add_savedata_changes with the number of changed rows, then leaves the screen
+offline.wad Common/NavigationBars.lua	gNavigationButtons.setConfirmRevert: options screens show CONFIRM (cross) and REVERT (circle)	V	luadis.py: closure proto10 is stored as 'setConfirmRevert'; the screens call it in their init (DrivingAids.lua function [2], ScreenLayout.lua function [0]); the bar draws CONFIRM wrapped on the cross icon and REVERT on circle (picture qa-out/ui, k25)
+src/runtime/hle_boot.cpp	0x48F88 hook -> boot_language_hook: F1CE_LANGUAGE selects the guest's system language	V	language() maps the names to codes 0/1/2/3/4/5/10 and the hook returns the code; observed: the same build with F1CE_LANGUAGE=german shows OPTIONEN / FAHRHILFEN (qa-out/de)

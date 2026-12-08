@@ -1,0 +1,16 @@
+{
+ "edition": "Formula 1 Championship Edition (Europe, PS3, BCES-00005, version 01.00)",
+ "release_date": "2007-02-27",
+ "extracted": {
+  "bytes": 12640920358,
+  "files": 729,
+  "folders": 75
+ },
+ "disc_id": "BCES-00005",
+ "layout": [
+  "PS3_DISC.SFB",
+  "PS3_GAME",
+  "PS3_UPDATE/PS3UPDAT.PUP (268,435,456 B, not needed)"
+ ],
+ "evidence": "Unpacked retail BCES-00005 disc tree (729 files, 12,640,920,358 B); executables verified by image hash in census/eboot.json"
+}

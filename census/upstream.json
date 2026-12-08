@@ -1,0 +1,36 @@
+{
+ "repo": "mauricristiano95-hub/F1_CE_PS3",
+ "commit": "ec02474c154870aab58fc59129d2b6dd09c8cf2c",
+ "commit_date": "2026-11-30T20:14:27+01:00",
+ "commit_msg": "Reflection masks for the liveries without one (Ferrari, Renault, Honda, ...)",
+ "stars": 110,
+ "forks": 10,
+ "created": "2026-11-01T23:07:25Z",
+ "latest_release": {
+  "tag": "0.6.1",
+  "date": "2026-11-29T12:04:24Z",
+  "assets": [
+   "F1CE_0.6.1_linux.zip",
+   "F1CE_launcher_0.6.1_windows.zip"
+  ]
+ },
+ "license": "none declared",
+ "sizes": {
+  "runtime_lines": 34050,
+  "generated_lines": 177227,
+  "tools_lines": 10819,
+  "launcher_lines": 6053,
+  "rsx_gl_cpp_lines": 3218,
+  "core_cpp_lines": 1416,
+  "lv2_cpp_lines": 631,
+  "spu_cpp_lines": 1198,
+  "host_sdl_cpp_lines": 522
+ },
+ "what_it_does": "PPU/PowerPC64 -> C++ static recompiler; runtime reimplements LV2, 9 HLE libraries, SPU (interpreter + AOT) and RSX (GL 3.3 core and Vulkan); SDL3 host",
+ "needs_from_disc": [
+  "PS3_GAME/USRDIR/EBOOT.BIN (retail SELF 01.00, decrypted in memory)",
+  "PS3_GAME data files"
+ ],
+ "native_measurement": "45-47 fps, 1080p, Silverstone grid, RX 6600, OpenGL, 60 fps mode (PROGRESS.md 2026-11-24)",
+ "evidence": "api.github.com for repo/commits/releases; git clone --depth 1; wc -l on runtime/"
+}

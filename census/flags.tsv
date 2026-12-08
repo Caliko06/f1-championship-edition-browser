@@ -1,0 +1,370 @@
+flag	runtime	page	tools	note
+F1CE_60FPS	hle_cubemap.cpp:1 hle_gcm.cpp:1 hle_physics.cpp:1 loader.cpp:1	index.html:1	perf45.sh:1	59.94 Hz
+F1CE_60FPS_NOHOLD	hle_gcm.cpp:1	-	-	-
+F1CE_AI_DRIVE	hle_aidrive.cpp:2 input_config.h:1	-	_browser.mjs:1 e2e_prod_gate.mjs:1 qa.mjs:1 qa_loading.mjs:1 race_hitch.mjs:1 race_load.mjs:1	(unless F8 already gave it to the AI)
+F1CE_AI_PACE	hle_ai.cpp:1	-	-	-
+F1CE_AI_SKILL_LOG	ai_skill.cpp:1	-	-	-
+F1CE_AI_SKILL_SCALE	ai_skill.cpp:1	-	-	-
+F1CE_AI_STRATEGIES	hle_ai.cpp:1	-	-	-
+F1CE_AI_WET_DROP	hle_ai.cpp:1	-	-	-
+F1CE_ALLOC_LOG	core.cpp:1	-	-	-
+F1CE_ANISO	rsx_common.cpp:4	index.html:1 pre_web.js:2	qa_adversarial_mp.mjs:1	-
+F1CE_ANISO_KEEP_BIAS	rsx_common.cpp:1	-	-	debug: the game's bias everywhere
+F1CE_AUDIO3D_HZ	hle_misc.cpp:2	-	-	-
+F1CE_AUDIO_CMD_LOG	hle_misc.cpp:2	-	-	-
+F1CE_AUDIO_CMD_TRACE	hle_misc.cpp:3	-	-	-
+F1CE_AUDIO_LAG	hle_misc.cpp:2	-	-	-
+F1CE_AUDIO_WAV	hle_misc.cpp:1	-	-	-
+F1CE_AUTO_MODE	hle_frontend.cpp:2	-	-	-
+F1CE_AUTO_WATCH	spu.cpp:1	-	-	-
+F1CE_BLOOM	hle_gfxopts.cpp:1	-	-	-
+F1CE_CACHE_DIR	rsx_common.cpp:1	-	-	-
+F1CE_CACHE_MB	data_range.cpp:1	index.html:2	-	-
+F1CE_CAMERA	hle_camera.cpp:2	-	-	-
+F1CE_CAM_LOG	hle_camera.cpp:1	-	-	-
+F1CE_CAM_ORBIT	hle_camera.cpp:1	-	-	-
+F1CE_CAM_ORBIT_TEST	hle_camera.cpp:2	-	-	-
+F1CE_CAR_COUNT	car_log.cpp:1	-	-	-
+F1CE_CAR_LOD	hle_gfxopts.cpp:4	index.html:2	-	(not env_off: 0.5 is a scale)
+F1CE_CAR_LOG	car_log.cpp:1	-	-	-
+F1CE_CHUNK	hle_frontend.cpp:1	-	-	-
+F1CE_COMPILE_THREADS	rsx_gl.cpp:2	-	-	-
+F1CE_CPUS	core.cpp:6	-	-	-
+F1CE_CROWD	hle_gfxopts.cpp:1	index.html:2	-	-
+F1CE_CUBE_ALT	hle_cubemap.cpp:1	-	-	-
+F1CE_CUBE_DIST	hle_cubemap.cpp:2	-	-	-
+F1CE_CUBE_FACES	rsx_common.cpp:1	-	-	-
+F1CE_CUBE_HZ	hle_cubemap.cpp:4	-	-	-
+F1CE_CUBE_RES	hle_aspect.cpp:1	index.html:2	-	-
+F1CE_CUBE_SKIP	hle_cubemap.cpp:1	-	-	-
+F1CE_CUBE_SPLIT	hle_cubemap.cpp:2	-	-	-
+F1CE_CUBE_STATIC	hle_cubemap.cpp:2	-	-	-
+F1CE_DELETE_PROFILE	hle_frontend.cpp:2	-	-	-
+F1CE_DOF	hle_gfxopts.cpp:1	-	-	-
+F1CE_DUMP_ON_PROG	rsx_gl.cpp:2	-	-	-
+F1CE_DUMP_SHADERS	rsx_gl.cpp:2	-	-	debug: full translated source per fragment program
+F1CE_DUMP_SURFACES	rsx_gl.cpp:1	-	-	-
+F1CE_DUMP_TEX_HASH	rsx_gl.cpp:3	-	-	-
+F1CE_DUMP_TEX_PROG	rsx_gl.cpp:3	-	-	-
+F1CE_DUMP_WINDOW	rsx_gl.cpp:2	-	-	-
+F1CE_DUMP_WINDOW_RANGE	rsx_gl.cpp:1	-	-	-
+F1CE_DUMP_WKL_LS	hle_spurs.cpp:1	-	-	debug: LS snapshot of a busy workload
+F1CE_ENGINE_SND_HZ	hle_misc.cpp:2	-	-	-
+F1CE_FC_LOG	rsx_gl.cpp:2	-	-	-
+F1CE_FIFO_THREAD	hle_gcm.cpp:2	-	-	-
+F1CE_FIFO_VERIFY	hle_gcm.cpp:1	-	-	-
+F1CE_FLIP_LOG	rsx_gl.cpp:1	-	-	-
+F1CE_FPS_CAP	hle_gcm.cpp:2	index.html:1	-	-
+F1CE_FP_CCSWAP	rsx_common.cpp:1	-	-	debug: swap the tested / written CC bits
+F1CE_FP_DEBUG	rsx_common.cpp:1	-	-	-
+F1CE_FP_FORCE_R0	rsx_common.cpp:1	-	-	debug experiment
+F1CE_FP_NOSETCC	rsx_common.cpp:1	-	-	debug experiment
+F1CE_FP_STOP	rsx_common.cpp:1	-	-	-
+F1CE_FP_STOP_HASH	rsx_gl.cpp:1	-	-	-
+F1CE_FP_STOP_NAN	rsx_common.cpp:1	-	-	red = NaN, green = Inf
+F1CE_FP_STOP_SCALE	rsx_common.cpp:2	-	-	-
+F1CE_FP_STOP_SWZ	rsx_common.cpp:2	-	-	e.g. wwx
+F1CE_FXAA	rsx_gl.cpp:2	-	qa_adversarial_mp.mjs:1	-
+F1CE_G8B8_SWAP	rsx_gl.cpp:1	-	-	-
+F1CE_GAMMA	rsx_common.cpp:1	-	-	-
+F1CE_GEOM_CHECK	spu.cpp:2	-	-	-
+F1CE_GEOM_DUMP	spu_pm.cpp:4	-	-	-
+F1CE_GEOM_HLE	hle_geom.cpp:2	-	-	on by default since 2026-11-27
+F1CE_GEOM_HLE_STATS	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_HLE_TRACE	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_MERGE_LEAVE	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_NATIVE	spu.cpp:2	-	-	-
+F1CE_GEOM_NJ	hle_geom.cpp:4	-	-	(on by default)
+F1CE_GEOM_NJ9	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_NJ_CHECK	hle_geom.cpp:1	-	-	-
+F1CE_GEOM_NJ_LIST	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_NJ_OPS	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_NJ_REGDIFF	hle_geom.cpp:1	-	-	-
+F1CE_GEOM_NJ_REGS	hle_geom.cpp:1	-	-	-
+F1CE_GEOM_NJ_STREAM	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_OP0	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_OP0_CHECK	hle_geom.cpp:1	-	-	-
+F1CE_GEOM_OP_PROF	hle_geom.cpp:1	-	-	-
+F1CE_GEOM_PC_HIST	hle_geom.cpp:3	-	-	debug: op0's instructions per word
+F1CE_GEOM_QUEUE_X	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_SHAPES	hle_geom.cpp:1	-	-	-
+F1CE_GEOM_SK	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_SK_CHECK	geom_skin_job.cpp:1	-	-	-
+F1CE_GEOM_SNAP	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_SNAP_EVERY	hle_geom.cpp:2	-	-	-
+F1CE_GEOM_SNAP_OP	hle_geom.cpp:2	-	-	-
+F1CE_GL_FINISH	rsx_gl.cpp:1	-	-	-
+F1CE_GL_PRELOAD	rsx_gl.cpp:2	-	-	-
+F1CE_GPU	rsx_gl.cpp:2	-	-	-
+F1CE_GP_CAL	hle_online_qa.cpp:4	index.html:11	e2e_prod_gate.mjs:1 qa_adversarial_mp.mjs:2 qa_mp_transitions.mjs:1	-
+F1CE_HANDLING_LOG	hle_handling.cpp:2	-	-	-
+F1CE_HANDOFF_SPEED	hle_frontend.cpp:1	-	-	-
+F1CE_HEAT_HAZE	hle_gfxopts.cpp:1	-	-	-
+F1CE_HOST_PROFILE	core.cpp:1	-	-	-
+F1CE_HOST_PROFILE_DUMP	core.cpp:1	-	-	every sampled address: host_profile_hits.txt (rva, samples)
+F1CE_HOST_PROFILE_RSX	hle_gcm.cpp:2 hle_spurs.cpp:1	-	-	-
+F1CE_IDX_NOCACHE	rsx_draw_shared.inl:1	-	-	debug
+F1CE_IDX_NOREGION	rsx_draw_shared.inl:1	-	-	debug
+F1CE_INPUT	host_web.cpp:1	-	-	-
+F1CE_IO_TRACE	data_range.cpp:1	-	race_load.mjs:1	-
+F1CE_JOBLIST_DUMP_AT	hle_joblist.cpp:2	-	-	-
+F1CE_JOBLIST_LOG	hle_joblist.cpp:1 spu_pm.cpp:1	-	-	-
+F1CE_JOBS_GEN	spu.cpp:2	-	-	-
+F1CE_KB_CENTRE_MS	host_web.cpp:1	-	-	-
+F1CE_KB_OFF	hle_frontend.cpp:2	-	-	-
+F1CE_KB_ON	hle_frontend.cpp:2	-	-	-
+F1CE_KB_PEDAL_MS	host_web.cpp:1	-	-	-
+F1CE_KB_STEER_CURVE	host_web.cpp:1	-	-	-
+F1CE_KB_STEER_MS	host_web.cpp:1	-	-	-
+F1CE_KERBS	hle_handling.cpp:1	index.html:1 pre_web.js:2	-	-
+F1CE_LANGUAGE	hle_boot.cpp:2	index.html:1	e2e_prod_gate.mjs:2 online_lobby_host.mjs:1 qa.mjs:1 qa_loading.mjs:1 qa_mp_transitions.mjs:3 qa_online.mjs:1 race_hitch.mjs:1 race_load.mjs:1 saves_qa.mjs:1	-
+F1CE_LAST_LAP	hle_aidrive.cpp:1	-	qa.mjs:2	-
+F1CE_LAUNCH	hle_frontend.cpp:2	-	-	-
+F1CE_LIGHT_RAYS	hle_gfxopts.cpp:1	-	-	-
+F1CE_LLAR_SPIN	spu.cpp:1	-	-	-
+F1CE_LOAD_FADE	hle_frontend.cpp:1	-	-	-
+F1CE_LOG_CONSOLE	core.cpp:1 rsx_gl.cpp:1	-	-	-
+F1CE_LOG_TEX	rsx_gl.cpp:1	-	-	-
+F1CE_LS_WRITERS	spu.cpp:1	-	-	-
+F1CE_LUA_LOG	hle_frontend.cpp:2	-	e2e_prod_gate.mjs:1 online_lobby_host.mjs:1 qa.mjs:1 qa_break.mjs:1 qa_loading.mjs:1 qa_menus_flicker.mjs:1 qa_mp_transitions.mjs:1 qa_online.mjs:1 race_hitch.mjs:1 race_load.mjs:1 saves_qa.mjs:1	-
+F1CE_LUA_PATCH	hle_frontend.cpp:3	-	-	-
+F1CE_LUA_PRINT	hle_frontend.cpp:1	-	-	-
+F1CE_LZSS	hle_lzss.cpp:1	-	-	-
+F1CE_LZSS_HASH	hle_lzss.cpp:1	-	-	-
+F1CE_MAX_FRAMES_AHEAD	hle_gcm.cpp:2	-	-	-
+F1CE_MEM_HEAPS	core.cpp:1	-	-	-
+F1CE_MEM_LOG	hle_gcm.cpp:2	-	-	-
+F1CE_MOTION_BLUR	hle_gfxopts.cpp:1	-	-	-
+F1CE_MSAA	rsx_gl.cpp:3	index.html:4	qa_adversarial_mp.mjs:1	-
+F1CE_NATIVE_CHECK	spu_pm.cpp:2	-	-	(spu_native_check below)
+F1CE_NATIVE_GLSL	rsx_common.cpp:1	-	-	-
+F1CE_NATIVE_STATS	spu.cpp:2	-	-	-
+F1CE_NET_ADDR	hle_net.cpp:2	-	-	-
+F1CE_NET_FLOWS	hle_net.cpp:2	-	-	-
+F1CE_NET_LOG	hle_net.cpp:2	-	-	-
+F1CE_NET_MODE	hle_net.cpp:2	-	-	-
+F1CE_NET_NAME	hle_net.cpp:3	index.html:3	e2e_prod_gate.mjs:2 online_lobby_host.mjs:1 qa_adversarial_mp.mjs:6 qa_mp_transitions.mjs:3 qa_online.mjs:1 timeline.mjs:1	-
+F1CE_NET_NONCE	hle_net.cpp:1	index.html:1	-	-
+F1CE_NET_PASSWORD	hle_net.cpp:2	-	dev_server.mjs:2 worker.mjs:1 protocol_conformance.mjs:1	-
+F1CE_NET_PORT	hle_net.cpp:2	-	-	-
+F1CE_NET_ROLE	hle_net.cpp:1 hle_online_qa.cpp:1	index.html:10	e2e_prod_gate.mjs:2 qa_adversarial_mp.mjs:4 qa_mp_transitions.mjs:1	-
+F1CE_NET_ROOM	hle_net.cpp:1	index.html:10	e2e_prod_gate.mjs:1 qa_adversarial_mp.mjs:2 qa_mp_transitions.mjs:1	-
+F1CE_NO_A2C	rsx_gl.cpp:2	-	-	-
+F1CE_NO_CPU_LUT	rsx_gl.cpp:2	-	-	-
+F1CE_NO_CUBE	rsx_gl.cpp:2	-	-	debug
+F1CE_NO_GL_QUERY	rsx_gl.cpp:2	index.html:1	-	-
+F1CE_NO_H_ALIAS	rsx_common.cpp:1	-	-	debug: separate H/R
+F1CE_NO_IDX_ARENA	rsx_gl.cpp:1	-	-	-
+F1CE_NO_LINEGEN	spu.cpp:1	-	-	debug: data comparison only
+F1CE_NO_LIST_SNAP	hle_gcm.cpp:1	-	-	debug
+F1CE_NO_LOG	core.cpp:1	-	-	-
+F1CE_NO_MSAA	rsx_gl.cpp:2	-	-	-
+F1CE_NO_P2P	hle_net.cpp:1	-	-	-
+F1CE_NO_PASS_BATCH	rsx_gl.cpp:2	-	-	-
+F1CE_NO_PCF	rsx_gl.cpp:1	-	-	debug
+F1CE_NO_PRECOMPILE	rsx_gl.cpp:1	-	-	debug: skip the phase (database still recorded)
+F1CE_NO_PRELINK	rsx_gl.cpp:1	pre_web.js:1	gen_shader_seed.mjs:1	-
+F1CE_NO_PRELOAD	rsx_gl.cpp:1	-	-	-
+F1CE_NO_REMAP	rsx_gl.cpp:1	-	-	debug
+F1CE_NO_RING	rsx_gl.cpp:1	-	-	debug
+F1CE_NO_RSX_THROTTLE	lv2.cpp:1	-	-	debug
+F1CE_NO_SEED	hle_frontend.cpp:3	pre_web.js:1	-	-
+F1CE_NO_STATE_CACHE	rsx_gl.cpp:1	-	-	debug: send all GL state every draw
+F1CE_NO_TEXBIAS	rsx_gl.cpp:1	-	-	debug
+F1CE_NO_TEXFILTER	rsx_gl.cpp:1	-	-	debug
+F1CE_NO_TEXGAMMA	rsx_common.h:1 rsx_gl.cpp:1	-	-	debug
+F1CE_NO_WARM	-	index.html:2	qa_mp_transitions.mjs:1	-
+F1CE_ONLINE_FAST_FINISH	hle_online_qa.cpp:5	-	e2e_prod_gate.mjs:1 qa_adversarial_mp.mjs:1	-
+F1CE_ONLINE_LOAD_COUNTDOWN_MS	hle_online_qa.cpp:1	-	-	-
+F1CE_ONLINE_MANUAL	hle_online_qa.cpp:1	index.html:1	-	-
+F1CE_ONLINE_UPSTREAM	-	-	serve.py:2	-
+F1CE_ONLINE_WARM	hle_frontend.cpp:2	-	-	-
+F1CE_ONTRACK_MFD	hle_mfd.cpp:1	-	-	-
+F1CE_OPEN_LOBBY	hle_frontend.cpp:1	-	-	-
+F1CE_OPFS	data_range.cpp:2	index.html:3	test_opfs_range.mjs:1	-
+F1CE_OPFS_MB	data_range.cpp:1	-	test_opfs_range.mjs:1	-
+F1CE_PAD2	host_web.cpp:1	-	-	-
+F1CE_PAD_LOG	hle_misc.cpp:3	-	-	-
+F1CE_PAD_MACRO	hle_frontend.cpp:5	-	-	-
+F1CE_PAD_TEST	host_web.cpp:1	-	-	-
+F1CE_PENALTY_MODE	hle_penalties.cpp:1	-	-	-
+F1CE_PHYS_LOG	hle_physics.cpp:1	-	-	-
+F1CE_PHYS_PROBE	hle_physics.cpp:2	-	-	-
+F1CE_PHYS_SNAP	hle_physics.cpp:1	-	-	-
+F1CE_PIN	core.cpp:1	-	-	-
+F1CE_PM_CHECK	spu_pm.cpp:2	-	-	-
+F1CE_PM_GEN	spu.cpp:2	-	-	-
+F1CE_PM_NATIVE	spu_pm.cpp:2	-	-	-
+F1CE_PM_SKIP_LOG	spu_pm.cpp:2	-	-	(debug) skips before the end of the queue, for the next job
+F1CE_POSTFX	hle_gfxopts.cpp:1	index.html:2	-	-
+F1CE_PRACTICE_ARM	hle_frontend.cpp:2	-	-	-
+F1CE_PRACTICE_DURATION_MS	-	-	dev_server.mjs:1 worker.mjs:1	-
+F1CE_PRACTICE_GARAGE	hle_frontend.cpp:2	-	-	-
+F1CE_PRACTICE_LAUNCH	hle_frontend.cpp:2	-	-	-
+F1CE_PRACTICE_LOG	practice_ghost.cpp:1	-	-	-
+F1CE_PRACTICE_ROTATION_MS	-	-	dev_server.mjs:1 worker.mjs:1 protocol_conformance.mjs:1	-
+F1CE_PRACTICE_ROTATION_SEC	-	-	dev_server.mjs:1 worker.mjs:1	-
+F1CE_PRACTICE_STOP	hle_frontend.cpp:3	-	-	-
+F1CE_PRACTICE_TRACKS	-	-	dev_server.mjs:1 worker.mjs:1 protocol_conformance.mjs:1	-
+F1CE_PRIO	core.cpp:6	-	-	-
+F1CE_PRIVATE	-	-	deploy.py:3 worker.mjs:1 wrangler.example.jsonc:1 wrangler.jsonc:1	-
+F1CE_PROF	rsx_gl.cpp:3	-	-	the same numbers on the page console (LOG_I does not reach the QA log)
+F1CE_PROFILE	core.cpp:1 hle_gcm.cpp:1 hle_savedata.cpp:1 lv2.cpp:1	index.html:1	qa_adversarial_mp.mjs:3	+ what the main thread did (core.cpp)
+F1CE_PROFILES_RAW	hle_frontend.cpp:1	-	-	-
+F1CE_PROFILES_SYNC	hle_frontend.cpp:2	-	-	-
+F1CE_PROFILE_CREATE	hle_frontend.cpp:2	-	-	-
+F1CE_PROG_ID	rsx_common.cpp:1	-	-	-
+F1CE_QA_ONLINE	hle_online_qa.cpp:1	-	e2e_prod_gate.mjs:1 online_lobby_host.mjs:1 qa_adversarial_mp.mjs:1 qa_mp_transitions.mjs:2 qa_online.mjs:1	-
+F1CE_QA_SNAP	-	-	qa.mjs:2	-
+F1CE_QR_AI	hle_quickrace.cpp:1	-	-	-
+F1CE_QR_DAMAGE	hle_quickrace.cpp:1	-	-	-
+F1CE_QR_DISTANCE	hle_quickrace.cpp:2	-	-	-
+F1CE_QR_DRIVER	hle_quickrace.cpp:2	index.html:1	-	-
+F1CE_QR_FAILURES	hle_quickrace.cpp:1	-	-	-
+F1CE_QR_FUEL	hle_quickrace.cpp:1	-	-	-
+F1CE_QR_PENALTIES	hle_quickrace.cpp:1	-	-	-
+F1CE_QR_POKE	hle_quickrace.cpp:1	-	-	experiment: <offset>:<hex value> written like the others
+F1CE_QR_TRACK	hle_net.cpp:1 hle_online_qa.cpp:1 hle_quickrace.cpp:2	index.html:12	qa.mjs:6 qa_adversarial_mp.mjs:2 qa_break.mjs:1 qa_loading.mjs:1 qa_mp_transitions.mjs:1 race_hitch.mjs:1 race_load.mjs:1	-
+F1CE_QR_WEATHER	hle_quickrace.cpp:1	-	qa.mjs:1	-
+F1CE_QUICK_ONLINE	hle_online_qa.cpp:1	index.html:5	e2e_prod_gate.mjs:1 qa_adversarial_mp.mjs:2 qa_mp_transitions.mjs:1	-
+F1CE_QUIT_AFTER_3D	rsx_gl.cpp:2	-	-	-
+F1CE_RACE_HANDOFF	hle_frontend.cpp:5	-	-	-
+F1CE_RACE_HANDOFF_END	hle_frontend.cpp:5	-	-	-
+F1CE_RAIN_SMOOTH	rsx_common.cpp:2	-	-	-
+F1CE_READBACK_EVERY	rsx_gl.cpp:1	-	-	-
+F1CE_READY_ALL_MS	-	-	Makefile:1 dev_server.mjs:1 worker.mjs:1 protocol_conformance.mjs:1	-
+F1CE_READY_COUNTDOWN_MS	-	-	Makefile:1 dev_server.mjs:1 worker.mjs:1 protocol_conformance.mjs:1	-
+F1CE_REFLECTIONS	hle_cubemap.cpp:1	index.html:2	-	unset: live, "static", "0": off
+F1CE_REFS_LOG	lv2.cpp:1	-	-	-
+F1CE_RELIABILITY	hle_penalties.cpp:1	-	-	-
+F1CE_REPLAY_DIRECTOR	hle_replay.cpp:2	-	-	-
+F1CE_REPLAY_LOG	hle_replay.cpp:1	-	-	-
+F1CE_REPLAY_SEEK_TEST	hle_replay.cpp:1	-	-	-
+F1CE_ROOMS_FETCH	hle_frontend.cpp:6	-	-	-
+F1CE_ROOMS_SYNC	hle_frontend.cpp:2	-	-	-
+F1CE_RSX_DRAW_STALL	rsx_gl.cpp:1	-	-	-
+F1CE_RSX_STALL	rsx_gl.cpp:1	-	-	-
+F1CE_RUMBLE	hle_rumble.cpp:2	-	-	-
+F1CE_RUMBLE_LOG	hle_rumble.cpp:2	-	-	-
+F1CE_SCALE	hle_aspect.cpp:1	index.html:1 pre_web.js:2	-	-
+F1CE_SCAN_FLOAT	rsx_gl.cpp:2	-	-	-
+F1CE_SCAN_WORD	rsx_gl.cpp:1	-	-	-
+F1CE_SCENE3D	hle_frontend.cpp:4	-	-	-
+F1CE_SERVED	hle_frontend.cpp:1	-	-	-
+F1CE_SET_PROFILE	hle_frontend.cpp:2	-	-	-
+F1CE_SHADER_SALT	rsx_common.cpp:1	-	-	-
+F1CE_SHADOW_CULL_FLIP	rsx_gl.cpp:1	-	-	debug: the old experiment
+F1CE_SHADOW_RES	hle_aspect.cpp:1	index.html:2	-	-
+F1CE_SHAKE_FILTER	hle_physics.cpp:2	-	-	-
+F1CE_SHAKE_RANGE	hle_physics.cpp:1	-	-	-
+F1CE_SHOW_FPS	host_web.cpp:1	index.html:3	-	-
+F1CE_SITE_KEY	-	-	deploy.py:2 worker.mjs:1 qa_online.mjs:2	-
+F1CE_SKIP_FN	hle_skipfn.cpp:2	-	-	-
+F1CE_SKIP_INTRO	hle_boot.cpp:3	index.html:1	e2e_prod_gate.mjs:2 online_lobby_host.mjs:1 qa.mjs:1 qa_loading.mjs:1 qa_mp_transitions.mjs:3 qa_online.mjs:1 race_hitch.mjs:1 race_load.mjs:1 saves_qa.mjs:1	-
+F1CE_SKIP_PROG	rsx_gl.cpp:2	-	-	-
+F1CE_SKIP_VTEX	rsx_gl.cpp:1	-	-	debug: drop draws that use vertex textures
+F1CE_SNAP_LAG	hle_gcm.cpp:2	-	-	-
+F1CE_SOFT_GRIP	hle_ai.cpp:1	-	-	-
+F1CE_SPIKE_LOG	rsx_gl.cpp:4	-	-	-
+F1CE_SPIN_WAIT	core.cpp:1 hle_gcm.cpp:2 hle_spurs.cpp:2 lv2.cpp:1	-	-	-
+F1CE_SPURS_JOIN_IDLE	hle_spurs.cpp:1	-	-	-
+F1CE_SPURS_POLL	hle_spurs.cpp:1	-	-	-
+F1CE_SPURS_SPUS	hle_spurs.cpp:1	-	-	-
+F1CE_SPU_BENCH	loader.cpp:1	-	-	-
+F1CE_SPU_CULL_CHECK	spu.cpp:2	-	-	-
+F1CE_SPU_DMA_DIAG	hle_spurs.cpp:1	-	-	(a shared counter on every DMA: costly)
+F1CE_SPU_DMA_STATS	hle_spurs.cpp:1	-	-	-
+F1CE_SPU_DUMP_BLOCKS	spu.cpp:1	-	-	-
+F1CE_SPU_LS_WATCH	spu_ops.h:1	-	-	-
+F1CE_SPU_NOAOT	spu.cpp:1	-	-	debug: interpret everything
+F1CE_SPU_NOAOT_TASK	hle_spurs.cpp:1	-	-	-
+F1CE_SPU_NOBLOCK	spu.cpp:1	-	-	-
+F1CE_SPU_NOCLUSTER	spu.cpp:1	-	-	debug: single-block translations
+F1CE_SPU_NOCULL	spu.cpp:1	-	-	-
+F1CE_SPU_NOFAST	spu.cpp:1	-	-	debug
+F1CE_SPU_NOFASTCULL	spu.cpp:1	-	-	-
+F1CE_SPU_NOFASTSEARCH	spu.cpp:1	-	-	the rain job's triangle search (spu_ops.h)
+F1CE_SPU_NOIDIOM	spu.cpp:1	-	-	-
+F1CE_SPU_NUM	hle_spurs.cpp:2	-	-	-
+F1CE_SPU_PC_LOG	spu.cpp:1	-	-	-
+F1CE_SPU_PC_LOG_R3	spu.cpp:1	-	-	-
+F1CE_SPU_PROFILE	hle_spurs.cpp:2	-	-	-
+F1CE_SPU_PROFILE_DUMP	hle_spurs.cpp:1	-	-	-
+F1CE_SPU_SKIP_NULL_DMA	spu.cpp:1	-	-	-
+F1CE_SPU_VERIFY	spu.cpp:1	-	-	-
+F1CE_SRGB_FB	rsx_gl.cpp:1	-	-	-
+F1CE_SRGB_LOG	rsx_gl.cpp:1	-	-	-
+F1CE_STALE_CHECK	rsx_draw_shared.inl:1	-	-	-
+F1CE_STEER_RESPONSE	hle_handling.cpp:1	index.html:1 pre_web.js:2	-	-
+F1CE_STRETCH	practice_ghost.cpp:2 rsx_gl.cpp:2	-	-	-
+F1CE_STUCK_TEST	hle_spurs.cpp:1	-	-	-
+F1CE_SUBCH_STATS	rsx_gl.cpp:1	-	-	debug (a map update + log per method)
+F1CE_SYNC_COMPILE	rsx_gl.cpp:1	-	-	F1CE_SYNC_COMPILE: link on the render thread
+F1CE_TASK_DMA_LOG	hle_spurs.cpp:1	-	-	-
+F1CE_TASK_THREADS	hle_spurs.cpp:1	-	-	debug: a new thread per task, as before
+F1CE_TEXEL_NEAREST	rsx_gl.cpp:1	-	-	debug: keep the game's filter
+F1CE_TEX_CPU	rsx_gl.cpp:1	-	-	-
+F1CE_TEX_EVICT_S	rsx_common.cpp:1	-	-	-
+F1CE_TEX_NOMEMO	rsx_gl.cpp:1	-	-	debug
+F1CE_TEX_NOSKIP	rsx_gl.cpp:1	-	-	debug: hash every bind
+F1CE_TEX_NOSTATIC	rsx_gl.cpp:1	-	-	debug
+F1CE_TEX_RES	rsx_common.cpp:2	index.html:2	-	-
+F1CE_TF_MASK	rsx_gl.cpp:4	-	-	debug bisect
+F1CE_THREAD_CPU	core.cpp:3	-	-	-
+F1CE_TICKS_FIXED	hle_gcm.cpp:1	-	-	debug: one tick per frame whatever the time
+F1CE_TICK_DUMP	hle_gcm.cpp:1	-	-	-
+F1CE_TICK_DUMP_FRAMES	hle_gcm.cpp:2	-	-	-
+F1CE_TRACE_COUNT	rsx_common.cpp:2	-	-	-
+F1CE_TRACE_DUMP	rsx_gl.cpp:1	-	-	-
+F1CE_TRACE_DUMP_FP	rsx_gl.cpp:2	-	-	-
+F1CE_TRACE_FC	rsx_gl.cpp:2	-	-	debug
+F1CE_TRACE_FRAME	rsx_common.cpp:2 rsx_gl.cpp:8	-	-	-
+F1CE_TRACE_KEY	rsx_common.cpp:2	-	-	-
+F1CE_TRACE_PIXEL	rsx_gl.cpp:1	-	-	-
+F1CE_TRACE_VPC	rsx_gl.cpp:3	-	-	-
+F1CE_TRACE_WKL	hle_spurs.cpp:2	-	-	-
+F1CE_TRACK_WARM	hle_frontend.cpp:3	index.html:5	qa_break.mjs:1	-
+F1CE_TT_LOG	tt_probe.cpp:1	-	qa.mjs:1	-
+F1CE_TVCAM	hle_camera.cpp:1	-	-	0 off, 1 on, "tune" on with the numpad tuning (launcher)
+F1CE_TVCAM_BACK	hle_camera.cpp:2	-	-	-
+F1CE_TVCAM_FILE	hle_camera.cpp:2	-	-	-
+F1CE_TVCAM_FOV	hle_camera.cpp:2	-	-	-
+F1CE_TVCAM_PITCH	hle_camera.cpp:2	-	-	-
+F1CE_TVCAM_SIDE	hle_camera.cpp:2	-	-	-
+F1CE_TVCAM_TUNE	hle_camera.cpp:1	-	-	-
+F1CE_TVCAM_UP	hle_camera.cpp:2	-	-	-
+F1CE_TVPOD_SHAKE	hle_camera.cpp:1	-	-	-
+F1CE_TYRE_WEAR	hle_ai.cpp:1	-	-	-
+F1CE_UNLOCK_ALL	hle_frontend.cpp:3	-	-	-
+F1CE_UN_FLIP	rsx_gl.cpp:1	-	-	debug experiment
+F1CE_USLEEP_LOG	lv2.cpp:1	-	-	-
+F1CE_VTX_CPU	rsx_gl.cpp:1	-	-	-
+F1CE_VTX_NOCACHE	rsx_gl.cpp:1	-	-	debug
+F1CE_VTX_NOREGION	rsx_gl.cpp:1	-	-	debug: range-keyed cache only
+F1CE_VTX_NOSTATIC	rsx_gl.cpp:1	-	-	debug
+F1CE_VTX_NOSUBDATA	rsx_gl.cpp:2	-	-	debug
+F1CE_VTX_PTRCACHE	rsx_gl.cpp:2	-	-	=0: direct map lookups
+F1CE_VTX_SPARSE_MIN	rsx_draw_shared.inl:2	-	-	debug
+F1CE_W0_NATIVE	spu.cpp:2	-	-	-
+F1CE_WATCH_AFTER	core.cpp:2	-	-	-
+F1CE_WATCH_DUMP_LS	spu.cpp:1	-	-	snapshot of the writer's local store
+F1CE_WATCH_FP	rsx_common.cpp:2	-	-	-
+F1CE_WATCH_HISTORY	spu.cpp:1	-	-	-
+F1CE_WATCH_LINE	core.cpp:2 hle_spurs.cpp:1	-	-	-
+F1CE_WATCH_MAX	core.cpp:2 spu.cpp:2	-	-	-
+F1CE_WATCH_MEM	core.cpp:1	-	-	debug: dump 0x200 bytes at a guest address
+F1CE_WATCH_MEM_SIZE	core.cpp:2	-	-	-
+F1CE_WATCH_SRC	spu.cpp:1	-	-	-
+F1CE_WB_LOCAL	rsx_gl.cpp:1	-	-	-
+F1CE_WEB	hle_frontend.cpp:4	-	-	-
+F1CE_WHEEL	hle_usbd.cpp:2	-	-	-
+F1CE_WHEEL_LOG	hle_rumble.cpp:2 hle_usbd.cpp:2	-	-	-
+F1CE_WHEEL_RATIO	hle_handling.cpp:1	-	-	-
+F1CE_WKL_PC_HIST	hle_spurs.cpp:3	-	-	-
+F1CE_WPOS_CLIP_W	rsx_common.cpp:1	-	-	debug experiment: WPOS.w = clip w
+F1CE_WPOS_CLIP_W_FP	rsx_common.cpp:2	-	-	-
+F1CE_ZFUNC	rsx_gl.cpp:1	-	-	debug: override the compare function (1-8)
+F1CE_ZPASS_EVERY	rsx_gl.cpp:1	-	-	-
+F1CE_ZPASS_FORCE	rsx_common.cpp:1	-	-	debug: every report gets this count
+F1CE_ZPASS_LOG	rsx_common.cpp:1 rsx_gl.cpp:1	-	-	debug: the target each report is issued on
+F1CE_ZPASS_PRECISE	rsx.cpp:1	-	-	-

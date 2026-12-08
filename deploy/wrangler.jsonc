@@ -1,0 +1,28 @@
+{
+  // One Worker: the page shell and the disc, both streamed out of R2. Deploy: cd deploy && npx wrangler deploy
+  // Replace placeholders below with your own Worker name, R2 bucket name, and optional custom domain.
+  // See docs/SELF_HOSTING.md for full deployment steps.
+  "name": "my-fce-worker",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-02",
+  "workers_dev": true,
+  // Uncomment to bind a custom domain on your Cloudflare zone (requires Always Use HTTPS for SharedArrayBuffer):
+  // "routes": [{ "pattern": "play.example.com", "custom_domain": true }],
+  // Public mode: "0" means open; set "1" + F1CE_SITE_KEY secret for private access.
+  "vars": { "F1CE_PRIVATE": "0" },
+  "observability": { "enabled": true },
+  "placement": { "mode": "smart" },
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "my-fce-bucket" }],
+  "ratelimits": [{ "name": "BEACON_LIMIT", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }],
+  // /room: multiplayer rooms (room.mjs); /practice: free practice ghost relay (practice.mjs).
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "RoomObject" },
+      { "name": "PRACTICE", "class_name": "PracticeObject" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RoomObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["PracticeObject"] }
+  ]
+}

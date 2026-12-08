@@ -1,0 +1,11 @@
+address	name	state	evidence
+0x4FF774	job_queue_hook_online	V	census/ONLINE.elf opcode match of EBOOT 0x551FC4 (-0x52850); w1=0x10F66580, w2=0x10F7A580, w0=0x10762200
+0x4FD6A0	job_pool_hook_online	V	census/ONLINE.elf opcode match of EBOOT 0x54FEF0 (-0x52850); w0_pool=0x10742200 (0x20000 -> 0x200000)
+0x4FE9D8	jobwait_target_online	V	census/ONLINE.elf opcode match of EBOOT 0x551228; bclr at 0x4FEA28 (jobwait_551228 + SPIN_LOOPS)
+0x4FEA2C	jobwait_all_online	V	census/ONLINE.elf opcode match of EBOOT 0x55127C; bclr at 0x4FEB04 (jobwait_55127c)
+0x4FEB68	jobwait_list_online	V	census/ONLINE.elf opcode match of EBOOT 0x5513B8; loop 0x4FEB6C, bclr at 0x4FEBBC (jobwait_5513b8)
+0x4FEBC0	jobpoll_mp3_online	V	census/ONLINE.elf opcode match of EBOOT 0x551410; bclr at 0x4FEC50 (jobpoll_551410)
+0x4470E0	flip_label_written_online	V	census/ONLINE.elf opcode match of EBOOT 0x489AAC
+0x448688	put_written_online	V	census/ONLINE.elf opcode match of EBOOT 0x48B054
+0x2CB938	online_is_race_active	V	census/ONLINE.elf sub_002E9D60 caller at 0x2E9D80; returns 0 when leader finishes
+0x31D0A8	online_set_end_race_time	V	census/ONLINE.elf sub_002E9D60 caller at 0x2E9E1C; sets net_now + 0x1ADB0 (110s FIA timer)

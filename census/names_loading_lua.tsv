@@ -1,0 +1,11 @@
+# Frozen guest Lua VM, loader, and OOM path addresses (EBOOT.elf)
+# Verify with: python3 -c "d=open('src/input/EBOOT.elf','rb').read(); print(hex(d.find(b'not enough memory')))"
+source	symbol	state	proof
+EBOOT.elf 0x74964	lua_pool_init (TOC[-29096]=0x19000 + r4=0x100000 passed to sub_0058595C)	V	src/generated/ppu_002.cpp:sub_00074964; TOC[-29096]=0x100408e4 -> 0x19000 in EBOOT.elf
+EBOOT.elf 0x58595C	lua_custom_state_new (initializes TOC+24296 100 KB & TOC+24292 1 MiB fixed Lua slab pools via sub_00587090)	V	src/generated/ppu_027.cpp:sub_0058595C
+EBOOT.elf 0x585830	lua_l_alloc -> sub_005865F0 (splits allocations at < 0x400 = 1024 B slab vs >= 0x400 sub_0001A9BC PS3 heap)	V	src/generated/ppu_027.cpp:sub_00585830, sub_005865F0; TOC+24312 -> OPD 0x700498 -> 0x585830
+EBOOT.elf 0x58949C	lua_gc(L, what, data) (what=2 collect via sub_00595908, what=3 count KB)	V	src/generated/ppu_027.cpp:sub_0058949C; hle_frontend.cpp kLuaGC
+EBOOT.elf 0x7521C	frontend_load_script(L, name, run_it) -> lua_load (0x58935C) + lua_pcall (0x58C1DC)	V	src/generated/ppu_002.cpp:sub_0007521C; probes 0x7534C & 0x75428
+EBOOT.elf 0x74CC0	frontend_call_script -> sub_0058919C (lua_call)	V	src/generated/ppu_002.cpp:sub_00074CC0; Weekend GP crash backtrace 0008cf08 -> 00074ce4
+EBOOT.elf 0x58DDA4	luaD_throw(L, errcode)	V	src/runtime/hle_frontend.cpp:lua_throw_hook; prints FATAL on unprotected Lua error
+EBOOT.elf 0x72F4AD	"not enough memory" literal inside EBOOT.elf (LUA_ERRMEM=4)	V	python3 ELF offset search; telemetry 2026-12-04 L229 ClassOverviewBorder.lua (4)

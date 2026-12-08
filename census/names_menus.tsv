@@ -1,0 +1,8 @@
+name	state	evidence
+served_tracks	V	hle_quickrace.cpp: 1-based calendar tracks whose tracks/<t>/<t>.tbf fs::exists; log "[qa] tracks 1,3,7,8,9,15,17,18" (qa-out/deploy-risk/circuit4)
+F1CE_SERVED	V	hle_frontend.cpp lua_script_ran prefix, read by the Lua patch (H.served, H.partial)
+H.trimRows	V	Lua patch: removes hidden outcomes from mMenuTextItems/mMenuOutcomeItems/mHelpText/mMenuItemHighlighed/mMenuCallbackItems (Offline/SinglePlayerSimulation.lua lists them in parallel); menus2 log InstantRace|TestDrive|RaceWeekend
+H.servedOnly	V	Lua patch, before onActivate/ReActivateMenu: trimRows + skips hidden outcomes in addMenuItem(self,i,text,outcome,help,cb) (Offline/Extras.lua proto1); menus2 log LearningTips|Credits
+H.trimTracks	V	Lua patch after onActivate: wraps mTrackSelect.setGetFunction(v) (Offline/CircuitSelect.lua proto2 -> game.track(v)); the engine steps v by one, so compacting mValueMappings did not work (circuit3 loaded france)
+menu scripts run 0	V	frontend: script FrontEnd/Scripts/Offline/SinglePlayerSimulation.lua loaded (status 0, run 0): the per-script patch never runs after menu scripts (qa-out/deploy-risk/diag)
+flyover stand-in	V	fs.cpp open: missing movies/ntsc/track/*.bik (170-227 MB each, census/files.tsv) -> movies/720p/singlmov.bik; circuit3 log shows each flyover opened as fd

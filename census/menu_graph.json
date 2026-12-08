@@ -1,0 +1,281 @@
+{
+ "menus": {
+  "SinglePlayer|MultiPlayer|Options|Profile|Extras": {
+   "first_seen_path": [],
+   "items": {
+    "SinglePlayer": "child:InstantRace|TestDrive|RaceWeekend|WorldChampionship|Career",
+    "MultiPlayer": "spawn",
+    "Options": "child:DrivingAids|ScreenLayout|Controls|DisplaySettings|AudioSettings",
+    "Profile": "child:Statistics|LapRecords|TrophyRoom|ProfileManager|PlayerDetails",
+    "Extras": "child:LearningTips|F1TV|Credits"
+   }
+  },
+  "InstantRace|TestDrive|RaceWeekend|WorldChampionship|Career": {
+   "first_seen_path": [
+    "SinglePlayer"
+   ],
+   "items": {
+    "InstantRace": "child:MEN_COM_SR|MEN_COM_SD|MEN_COM_ST|MEN_COM_SC|MEN_COM_DIF|MEN_COM_ROPT",
+    "TestDrive": "child:MEN_COM_SR|MEN_COM_SD|MEN_COM_ST|MEN_COM_SC|MEN_COM_DIF|MEN_COM_ROPT",
+    "RaceWeekend": "child:MEN_CONT|MEN_COM_SNGP|MEN_COM_SD|MEN_COM_ST|MEN_COM_SC|MEN_COM_DIF|MEN_COM_ROPT",
+    "WorldChampionship": "child:MEN_CONT|MEN_COM_SNC|MEN_COM_SD|MEN_COM_ST|MEN_COM_DIF|MEN_COM_ROPT",
+    "Career": "child:MEN_CONT|MEN_COM_STC|MEN_COM_DIF|MEN_COM_ROPT"
+   }
+  },
+  "MEN_COM_SR|MEN_COM_SD|MEN_COM_ST|MEN_COM_SC|MEN_COM_DIF|MEN_COM_ROPT": {
+   "first_seen_path": [
+    "SinglePlayer",
+    "InstantRace"
+   ],
+   "items": {
+    "MEN_COM_SR": "skipped",
+    "MEN_COM_SD": "skipped",
+    "MEN_COM_ST": "skipped",
+    "MEN_COM_SC": "skipped",
+    "MEN_COM_DIF": "skipped",
+    "MEN_COM_ROPT": "skipped"
+   }
+  },
+  "MEN_CONT|MEN_COM_SNGP|MEN_COM_SD|MEN_COM_ST|MEN_COM_SC|MEN_COM_DIF|MEN_COM_ROPT": {
+   "first_seen_path": [
+    "SinglePlayer",
+    "RaceWeekend"
+   ],
+   "items": {
+    "MEN_CONT": "skipped",
+    "MEN_COM_SNGP": "skipped",
+    "MEN_COM_SD": "skipped",
+    "MEN_COM_ST": "skipped",
+    "MEN_COM_SC": "skipped",
+    "MEN_COM_DIF": "skipped",
+    "MEN_COM_ROPT": "skipped"
+   }
+  },
+  "MEN_CONT|MEN_COM_SNC|MEN_COM_SD|MEN_COM_ST|MEN_COM_DIF|MEN_COM_ROPT": {
+   "first_seen_path": [
+    "SinglePlayer",
+    "WorldChampionship"
+   ],
+   "items": {
+    "MEN_CONT": "skipped",
+    "MEN_COM_SNC": "skipped",
+    "MEN_COM_SD": "skipped",
+    "MEN_COM_ST": "skipped",
+    "MEN_COM_DIF": "skipped",
+    "MEN_COM_ROPT": "skipped"
+   }
+  },
+  "MEN_CONT|MEN_COM_STC|MEN_COM_DIF|MEN_COM_ROPT": {
+   "first_seen_path": [
+    "SinglePlayer",
+    "Career"
+   ],
+   "items": {
+    "MEN_CONT": "skipped",
+    "MEN_COM_STC": "skipped",
+    "MEN_COM_DIF": "skipped",
+    "MEN_COM_ROPT": "skipped"
+   }
+  },
+  "DrivingAids|ScreenLayout|Controls|DisplaySettings|AudioSettings": {
+   "first_seen_path": [
+    "Options"
+   ],
+   "items": {
+    "DrivingAids": "child:MEN_DA_SA|MEN_DA_BA|MEN_DA_SC|MEN_DA_VA|MEN_DA_SR|MEN_CSU_B_ALB|MEN_DA_G",
+    "ScreenLayout": "child:MEN_SL_PF|MEN_SL_CI|MEN_SL_LC|MEN_SL_F|MEN_SL_LT|MEN_SL_CC|MEN_SL_FI|MEN_SL_PI|MEN_SL_D|MEN_SL_LD|MEN_SL_CM",
+    "Controls": "child:DualShock2|DrivingForcePro|DrivingForceRx|G25",
+    "DisplaySettings": "child:MEN_CO_SP|MEN_CO_CCM|MEN_DS_SU|MEN_DS_HT",
+    "AudioSettings": "child:MEN_AS_SEV|MEN_AS_MV|MEN_AS_CV|MEN_AS_PC"
+   }
+  },
+  "MEN_DA_SA|MEN_DA_BA|MEN_DA_SC|MEN_DA_VA|MEN_DA_SR|MEN_CSU_B_ALB|MEN_DA_G": {
+   "first_seen_path": [
+    "Options",
+    "DrivingAids"
+   ],
+   "items": {
+    "MEN_DA_SA": "skipped",
+    "MEN_DA_BA": "skipped",
+    "MEN_DA_SC": "skipped",
+    "MEN_DA_VA": "skipped",
+    "MEN_DA_SR": "skipped",
+    "MEN_CSU_B_ALB": "skipped",
+    "MEN_DA_G": "skipped"
+   }
+  },
+  "MEN_SL_PF|MEN_SL_CI|MEN_SL_LC|MEN_SL_F|MEN_SL_LT|MEN_SL_CC|MEN_SL_FI|MEN_SL_PI|MEN_SL_D|MEN_SL_LD|MEN_SL_CM": {
+   "first_seen_path": [
+    "Options",
+    "ScreenLayout"
+   ],
+   "items": {
+    "MEN_SL_PF": "skipped",
+    "MEN_SL_CI": "skipped",
+    "MEN_SL_LC": "skipped",
+    "MEN_SL_F": "skipped",
+    "MEN_SL_LT": "skipped",
+    "MEN_SL_CC": "skipped",
+    "MEN_SL_FI": "skipped",
+    "MEN_SL_PI": "skipped",
+    "MEN_SL_D": "skipped",
+    "MEN_SL_LD": "skipped",
+    "MEN_SL_CM": "skipped"
+   }
+  },
+  "DualShock2|DrivingForcePro|DrivingForceRx|G25": {
+   "first_seen_path": [
+    "Options",
+    "Controls"
+   ],
+   "items": {
+    "DualShock2": "child:MEN_CON_CONF",
+    "DrivingForcePro": "child:MEN_CON_CONF",
+    "DrivingForceRx": "child:MEN_CON_CONF",
+    "G25": "child:MEN_CON_CONF"
+   }
+  },
+  "MEN_CON_CONF": {
+   "first_seen_path": [
+    "Options",
+    "Controls",
+    "DualShock2"
+   ],
+   "items": {
+    "MEN_CON_CONF": "skipped"
+   }
+  },
+  "MEN_CO_SP|MEN_CO_CCM|MEN_DS_SU|MEN_DS_HT": {
+   "first_seen_path": [
+    "Options",
+    "DisplaySettings"
+   ],
+   "items": {
+    "MEN_CO_SP": "skipped",
+    "MEN_CO_CCM": "skipped",
+    "MEN_DS_SU": "skipped",
+    "MEN_DS_HT": "skipped"
+   }
+  },
+  "MEN_AS_SEV|MEN_AS_MV|MEN_AS_CV|MEN_AS_PC": {
+   "first_seen_path": [
+    "Options",
+    "AudioSettings"
+   ],
+   "items": {
+    "MEN_AS_SEV": "skipped",
+    "MEN_AS_MV": "skipped",
+    "MEN_AS_CV": "skipped",
+    "MEN_AS_PC": "skipped"
+   }
+  },
+  "Statistics|LapRecords|TrophyRoom|ProfileManager|PlayerDetails": {
+   "first_seen_path": [
+    "Profile"
+   ],
+   "items": {
+    "Statistics": "none",
+    "LapRecords": "none",
+    "TrophyRoom": "none",
+    "ProfileManager": "child:LoadProfile|SaveProfile|CreateProfile|DeleteProfile",
+    "PlayerDetails": "child:MEN_PD_NAME|MEN_PD_NAT|MEN_PD_CHD|MEN_PD_CHL|MEN_PD_A"
+   }
+  },
+  "LoadProfile|SaveProfile|CreateProfile|DeleteProfile": {
+   "first_seen_path": [
+    "Profile",
+    "ProfileManager"
+   ],
+   "items": {
+    "LoadProfile": "none",
+    "SaveProfile": "none",
+    "CreateProfile": "none",
+    "DeleteProfile": "skipped"
+   }
+  },
+  "MEN_PD_NAME|MEN_PD_NAT|MEN_PD_CHD|MEN_PD_CHL|MEN_PD_A": {
+   "first_seen_path": [
+    "Profile",
+    "PlayerDetails"
+   ],
+   "items": {
+    "MEN_PD_NAME": "skipped",
+    "MEN_PD_NAT": "skipped",
+    "MEN_PD_CHD": "skipped",
+    "MEN_PD_CHL": "skipped",
+    "MEN_PD_A": "skipped"
+   }
+  },
+  "LearningTips|F1TV|Credits": {
+   "first_seen_path": [
+    "Extras"
+   ],
+   "items": {
+    "LearningTips": "child:DrawBook|LearningCentre|AtoZ",
+    "F1TV": "child:MEN_F1TV_R|MEN_F1TV_WR|MEN_F1TV_S|MEN_F1TV_WRC|MEN_F1TV_SC|MEN_F1TV_RD|MEN_F1TV_W|MEN_F1TV_C",
+    "Credits": "none"
+   }
+  },
+  "DrawBook|LearningCentre|AtoZ": {
+   "first_seen_path": [
+    "Extras",
+    "LearningTips"
+   ],
+   "items": {
+    "DrawBook": "child:",
+    "LearningCentre": "child:Part1|Part2|Part3|Part4|Part6",
+    "AtoZ": "child:DrawBook|DrawBook|DrawBook|DrawBook|DrawBook"
+   }
+  },
+  "": {
+   "first_seen_path": [
+    "Extras",
+    "LearningTips",
+    "DrawBook"
+   ],
+   "items": {
+    "": "none"
+   }
+  },
+  "Part1|Part2|Part3|Part4|Part6": {
+   "first_seen_path": [
+    "Extras",
+    "LearningTips",
+    "LearningCentre"
+   ],
+   "items": {
+    "Part1": "child:DrawBook|DrawBook|DrawBook|DrawBook",
+    "Part2": "child:DrawBook|DrawBook",
+    "Part3": "child:DrawBook|DrawBook|DrawBook|DrawBook|DrawBook",
+    "Part4": "child:DrawBook|DrawBook",
+    "Part6": "child:"
+   }
+  },
+  "DrawBook|DrawBook|DrawBook|DrawBook|DrawBook": {
+   "first_seen_path": [
+    "Extras",
+    "LearningTips",
+    "AtoZ"
+   ],
+   "items": {
+    "DrawBook": "child:"
+   }
+  },
+  "MEN_F1TV_R|MEN_F1TV_WR|MEN_F1TV_S|MEN_F1TV_WRC|MEN_F1TV_SC|MEN_F1TV_RD|MEN_F1TV_W|MEN_F1TV_C": {
+   "first_seen_path": [
+    "Extras",
+    "F1TV"
+   ],
+   "items": {
+    "MEN_F1TV_R": "skipped",
+    "MEN_F1TV_WR": "skipped",
+    "MEN_F1TV_S": "skipped",
+    "MEN_F1TV_WRC": "skipped",
+    "MEN_F1TV_SC": "skipped",
+    "MEN_F1TV_RD": "skipped",
+    "MEN_F1TV_W": "skipped",
+    "MEN_F1TV_C": "skipped"
+   }
+  }
+ }
+}

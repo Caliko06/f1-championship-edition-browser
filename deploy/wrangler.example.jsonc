@@ -1,0 +1,26 @@
+{
+  // Fork template for self-hosting on Cloudflare Workers + R2 + Durable Objects.
+  // Copy to deploy/wrangler.jsonc, set your Worker name, bucket_name, and custom domain (optional).
+  // See docs/SELF_HOSTING.md for full deployment steps.
+  "name": "my-fce-worker",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-02",
+  "workers_dev": true,
+  // Uncomment to bind a custom domain on your Cloudflare zone (requires Always Use HTTPS for SharedArrayBuffer):
+  // "routes": [{ "pattern": "play.example.com", "custom_domain": true }],
+  // Set to "1" and add secret F1CE_SITE_KEY (`npx wrangler secret put F1CE_SITE_KEY`) for private access:
+  "vars": { "F1CE_PRIVATE": "0" },
+  "observability": { "enabled": true },
+  "placement": { "mode": "smart" },
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "my-fce-bucket" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "RoomObject" },
+      { "name": "PRACTICE", "class_name": "PracticeObject" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RoomObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["PracticeObject"] }
+  ]
+}

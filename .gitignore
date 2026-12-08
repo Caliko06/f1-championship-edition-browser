@@ -1,0 +1,30 @@
+# User-supplied PS3 disc copy (never committed)
+dl/
+game/
+# Upstream reference checkout (read-only, not vendored)
+up/
+# Derived from the disc
+census/*.elf
+census/*.BIN
+# Build, QA, and local tooling artifacts
+build-wasm-*/
+qa-out*/
+tools/dump_elf
+deploy/node_modules/
+deploy/.wrangler/
+deploy/.dev.vars
+.claude/
+__pycache__/
+.DS_Store
+*.env
+*.key
+
+# OpSec: block secrets, keys, and local credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.p12
+*credentials*.json
+*secret*.json

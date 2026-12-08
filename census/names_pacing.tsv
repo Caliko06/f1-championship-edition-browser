@@ -1,0 +1,9 @@
+address	name	state	evidence
+0x002494A4	RunFrameTicks	V	EBOOT: 0x2494B0 loads TOC-12724=0x10044288 into r9, 0x2494F4 loads the count into r31, 0x249518-0x24954C repeats a virtual call until that count; generated ppu_013.cpp:39863
+0x004898E8	InstallVblankCallback	V	EBOOT: 0x489910 loads descriptor 0x6FADF0 through TOC+15444, 0x489914 calls 0x529B38 -> cellGcmSetVBlankHandler; generated ppu_031.cpp:50786
+0x00489A2C	ReleaseFlipLabelOnVblank	V	EBOOT: descriptor 0x6FADF0 points here; 0x489A68-0x489A80 decrements 0x103EFC14, 0x489AA8 writes the flip label on zero, 0x489AB0 reloads from 0x1004D960 (disc value 2); generated ppu_031.cpp:50882
+0x0048B050	PublishGcmPut	V	EBOOT: 0x48B03C calls 0x4EEE18 for the offset, 0x48B048 gets CellGcmControl, and 0x48B050 stores the offset into its first word; generated ppu_031.cpp:52510
+0x004EEE18	WaitForGcmCommandBufferSpace	V	EBOOT: 0x4EF074 calls sys_timer_usleep(30), 0x4EF0A8 reads CellGcmControl.ref, 0x4EF0AC subtracts the required reference and 0x4EF0B4-B8 loops until completion or timeout; generated ppu_033.cpp:32575
+0x00529B38	RegisterGcmVblankHandler	V	EBOOT: 0x529B44 branches to import stub 0x6DE374 (cellGcmSetVBlankHandler); generated ppu_035.cpp:7595
+0x10044288	TicksPerFrame	V	EBOOT initialized to 2; count consumed by 0x2494F4 and loop bound at 0x249548
+0x1004D960	VblanksPerFlipRelease	V	EBOOT initialized to 2; 0x4899D8 and 0x4899F4 select 1 and 2; callback reloads it at 0x489AAC

@@ -1,0 +1,5 @@
+name	state	evidence
+cellSpursCreateTask	V	src/runtime/hle_spurs.cpp submits the guest task to start_task
+start_task	V	src/runtime/hle_spurs.cpp decides whether to create a host worker; before patch, it counted only idle workers that had reached task_thread
+task_thread	V	src/runtime/hle_spurs.cpp consumes the FIFO and runs the SPU task; the pthread uses the 4 MiB default stack in src/CMakeLists.txt
+g_task_starting	V	src/runtime/hle_spurs.cpp counts workers created but not yet waiting; start_task treats them as idle (fix 2026-12-03, qa-out/night-d/after.txt)

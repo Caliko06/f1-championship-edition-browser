@@ -1,0 +1,10 @@
+addr_or_symbol	name	status	note
+0x1D7C	NV4097_SET_ANTI_ALIASING_CONTROL	V	Bit 0 MSAA enable, bit 4 alpha-to-coverage; cached via a2c + F1CE_NO_A2C guard in src/runtime/rsx_gl.cpp
+0x1A14	NV4097_SET_TEXTURE_FILTER	V	Bits 16-18 min filter (4=LINEAR_MIPMAP_NEAREST, 6=LINEAR_MIPMAP_LINEAR, 7=CONVOLUTION_MIN), bits 24-27 mag=2
+0x1A0C	NV4097_SET_TEXTURE_CONTROL0	V	Bit 31 enable, bits 4-6 max anisotropy, bits 7-18 max LOD, bits 19-30 min LOD
+0x1A08	NV4097_SET_TEXTURE_ADDRESS	V	Wrap S/T bits (0xF0F), gamma bits 20-23, signed bias bits 12-15
+TexParamSlot	g_tex_params	V	O(1) GLuint-indexed sampler cache replacing std::unordered_map g_wrap_of/g_filter_of/g_tex_max_level and global g_texparam_ver
+kSpread12	upload_texture_swizzle_lut	V	12-bit Morton dilation LUT + persistent g_tex_decode_rgba buffer eliminating per-texel loops and heap allocs
+trilinear_filter	aniso_want	V	src/runtime/rsx_common.cpp: 16x WebGL2 default AF and promotion of minm 4/6/7 to GL_LINEAR_MIPMAP_LINEAR
+cube_scene_hook	hle_cubemap_split	V	src/runtime/hle_cubemap.cpp: default 3+3 split (0x07/0x38) when F1CE_60FPS is active without explicit F1CE_CUBE_HZ
+io_worker_src	wasm_data::io_read	V	src/wasm/data_range.cpp: non-blocking OPFS index startup, 15s AbortSignal.timeout on Range fetch, atomic io_up

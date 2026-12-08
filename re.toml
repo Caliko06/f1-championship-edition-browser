@@ -1,0 +1,22 @@
+# RE manifest for F1 Championship Edition (PS3 BCES-00005, 01.00).
+# Schema verified against re-rsi / re-bridge manifest.py; repo-relative paths only.
+[project]
+name = "fce"
+arch = "ppc64"
+provider_id = "ghidra"
+wasm = "build-wasm-web/site/f1ce.wasm"
+decomp_dir = "src/generated"
+
+[[images]]
+name = "EBOOT.elf"
+path = "src/input/EBOOT.elf"
+format = "elf64"
+guest_base = 0x00000000
+size = 0x10cf0c70
+
+[[images]]
+name = "ONLINE.elf"
+path = "src/input/ONLINE.elf"
+format = "elf64"
+guest_base = 0x00000000
+size = 0x11028028

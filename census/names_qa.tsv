@@ -1,0 +1,16 @@
+name	state	evidence
+BOOT	V	tools/qa.mjs fresh-profile scenario route
+reboot	V	tools/qa.mjs fresh or saved profile route for session replay
+MSC_CRE	V	qa-out/night-a-before/quickrace.log profile-create menu; tools/qa_online.mjs chooses this outcome
+perf45.sh	V	tools/perf45.sh parses the last QA JSON line and checks its race_fps gate
+draw_prof_usec	V	src/runtime/rsx_gl.cpp gates the WebGL draw clocks behind F1CE_PROF or F1CE_LOG_CONSOLE
+requireQuietAir	V	tools/qa.mjs samples uptime before browser launch after qa_lane.sh acquires slots
+bind_vao	V	src/runtime/rsx_gl.cpp caches glBindVertexArray
+bind_vbo	V	src/runtime/rsx_gl.cpp caches glBindBuffer for GL_ARRAY_BUFFER
+uniform_cached	V	src/runtime/rsx_gl.cpp skips unchanged uniforms before making a GL call
+bind_tex2d	V	src/runtime/rsx_gl.cpp caches glBindTexture per active unit
+install_gl_profile	V	src/runtime/rsx_gl.cpp wraps the owning worker's WebGL methods and sums calls and elapsed time by entry point
+report_gl_profile	V	src/runtime/rsx_gl.cpp flip reports WebGL counts and the elapsed time outside WebGL, FIFO idle and presentation
+upload_texture	V	src/runtime/rsx_gl.cpp hashes texture memory before uploading changed content
+active_unit	V	src/runtime/rsx_gl.cpp caches glActiveTexture; draw selects the unit before checking its wrap and filter caches
+apply_state	V	src/runtime/rsx_gl.cpp invalidates the full render-state memo on clear and alternate framebuffer paths; individual mask calls can repeat after other state changes

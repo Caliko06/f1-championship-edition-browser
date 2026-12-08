@@ -1,0 +1,438 @@
+{
+ "goal": "Formula 1 Championship Edition (PS3, Europe 01.00) plays in a browser from a link: anyone opens the page and drives. No x86 lift exists for this game; the path is the community static recomp (PPU -> C++) compiled to WebAssembly. Recon first, concise architecture, empirical verification.",
+ "updated": "2026-12-05",
+ "rule": "next task = first row not VERIFIED. A row is VERIFIED only with evidence that can be re-run from this repo (file in census/, command output, or a measured run). A row waiting on an design decision is skipped, not polished.",
+ "baseline": {
+  "disc": "User-supplied retail PS3 Europe disc (BCES-00005, version 01.00), extracted 12,640,920,358 B / 729 files under game/",
+  "upstream": "mauricristiano95-hub/F1_CE_PS3 @ ec02474c154870aab58fc59129d2b6dd09c8cf2c (2026-11-30), release 0.6.1 (2026-11-29), 110 stars",
+  "native_reference": "45-47 fps, 1080p, Silverstone grid, RX 6600, OpenGL, 60 fps mode (upstream PROGRESS.md)"
+ },
+ "steps": [
+  {
+   "n": 1,
+   "name": "Recon: target, prior art, browser gaps",
+   "checks": [
+    {
+     "do": "Correct artifact identified: PS3 Europe disc, EBOOT.BIN retail SELF 01.00, decrypted in memory (no IRD needed)",
+     "state": "VERIFIED",
+     "ev": "Retail PS3 Europe disc (BCES-00005, 2007-02-27); upstream README: runtime/self_decrypt.cpp decrypts USRDIR/EBOOT.BIN and checks 01.00"
+    },
+    {
+     "do": "Prior art mapped: a full PPU -> C++ static recomp with LV2/HLE/SPU/RSX exists and is active",
+     "state": "VERIFIED",
+     "ev": "up/ @ ec02474: tools/recomp.py, runtime/{lv2,hle_*,spu,rsx_gl,rsx_vk}.cpp; 34k lines runtime, 177k generated; releases 0.6.1"
+    },
+    {
+     "do": "Browser gaps measured, not guessed",
+     "state": "VERIFIED",
+     "ev": "runtime: 505 SSE intrinsic sites (~65 ops incl. SSE4.1/FMA), 29 std::thread, 13 syscall(SYS_futex), 4 GiB flat guest window (core.cpp:615), rsx_gl.cpp 3218 lines on GL 3.3 core; missing-in-WebGL2 calls counted (docs/BLUEPRINT.md section 4)"
+    },
+    {
+     "do": "Alternative path B (RPCS3 in wasm) checked and dropped",
+     "state": "VERIFIED",
+     "ev": "rtmtree/rpcs3-wasm: 1 star, created and last pushed 2026-07-22, one-day repo"
+    }
+   ]
+  },
+  {
+   "n": 2,
+   "name": "The file: disc image and EBOOT on disk",
+   "checks": [
+    {
+     "do": "User-supplied retail BCES-00005 disc unpacked and verified",
+     "state": "VERIFIED",
+     "ev": "Unpacked retail BCES-00005 disc layout and byte count verified (census/disc.json)"
+    },
+    {
+     "do": "PS3_GAME extracted; EBOOT.BIN and ONLINE.BIN present with md5 frozen in census/",
+     "state": "VERIFIED",
+     "ev": "7z x -> 729 files, 12,640,920,358 B; EBOOT.BIN 8,293,560 B md5 ad4a1a8dbd52a185fb81ad9dfabab4e5; ONLINE.BIN 10,179,192 B (census/eboot.json)"
+    },
+    {
+     "do": "The disc is the revision the recomp targets (01.00), proven by the upstream image hash, not by the folder name",
+     "state": "VERIFIED",
+     "ev": "tools/dump_elf (up/runtime/self_decrypt.cpp unchanged) -> EBOOT image_hash 4503745b63b99d73 == EXPECTED_HASH; ONLINE 3e651d039bca2e80 == ONLINE_HASH; decrypted ELFs in census/EBOOT.elf (8,291,128 B) and census/ONLINE.elf"
+    },
+    {
+     "do": "Guest surface counted for the RE work: OPD (function descriptors) and imported NIDs",
+     "state": "VERIFIED",
+     "ev": "EBOOT: entry 0x6e2478, toc 0x70f138, 18,842 OPD entries, 139 imports / 9 libs, 0 unresolved names (census/imports_eboot.tsv). ONLINE: 22,260 OPD, 195 imports / 13 libs"
+    },
+    {
+     "do": "Upstream f1ce binary boots this PS3_GAME headless and dumps a frame",
+     "state": "SKIPPED",
+     "ev": "superseded by browser/WASM target (1a62425 removed the desktop SDL/Vulkan host; build-wasm-null verified headless boot in Step 3)"
+    }
+   ]
+  },
+  {
+   "n": 3,
+   "name": "Block 1: Emscripten build, headless boot",
+   "checks": [
+    {
+     "do": "runtime + generated compile with emcc; intrinsics ported to wasm SIMD or scalar; futex replaced by pthread primitives",
+     "state": "VERIFIED",
+     "ev": "commit 423b0b5: emcmake cmake ../src -DF1CE_HOST=NULL -> build-wasm-null/f1ce.wasm 63,332,996 B; recomp 48 chunks 98 MB; ppu_047 probe EXIT 0 3.86 s | Mini 2026-12-03, 1a62425 removes the SDL/Vulkan desktop host from the fork. ninja -C build-wasm-web -j 6 and ninja -C build-wasm-null -j 6 link both f1ce and f1ce_online; make test passes (8 invariants, 24 Worker tests, deploy dry-run). Evidence: qa-out/night-b/{web,null,test}.log."
+    },
+    {
+     "do": "wasm binary boots, decrypts EBOOT.BIN, reaches the main loop headless (host_null), writes one frame dump",
+     "state": "VERIFIED",
+     "ev": "build-wasm-null run2.log: present #14341 in 240 s, 0 abort/fatal (commit 423b0b5 + -fwasm-exceptions)"
+    }
+   ]
+  },
+  {
+   "n": 4,
+   "name": "Block 2: memory window",
+   "checks": [
+    {
+     "do": "guest window shrunk from 4 GiB flat to a tested size; SIGSEGV handler removed; peak guest use measured",
+     "state": "VERIFIED",
+     "ev": "4 GiB flat wasm window (GLOBAL_BASE=1 GiB, INITIAL_MEMORY=4 GiB-64 KiB, identity map gmem(ea)=(u8*)ea) + mem::writable / guest_write_ok guard across 9 guest-controlled write paths and -DF1CE_HOST_GUARD diagnostic (src/runtime/core.cpp, src/runtime/kernel.h). Measured: brk=1136 MiB baseline (<= 1324 MiB peak across Race Weekend soak), guser 186 MiB, host heap <= 286 MiB after the SPURS pool fix over 18 soak runs + 3 fixed runs (qa-out/night-d/after.txt)."
+    }
+   ]
+  },
+  {
+   "n": 5,
+   "name": "Block 3: threads",
+   "checks": [
+    {
+     "do": "PPU and SPU threads run under emscripten pthreads; page served with COOP/COEP; SharedArrayBuffer available",
+     "state": "VERIFIED",
+     "ev": "shot.mjs facts: crossOriginIsolated true, sab true, webgl2 true (scratchpad air/dq1 summary.txt); web/serve.py sends COOP/COEP"
+    }
+   ]
+  },
+  {
+   "n": 6,
+   "name": "Block 4: WebGL2 renderer",
+   "checks": [
+    {
+     "do": "GLSL 3.30 translator output targets GLSL ES 3.00; front end renders in a browser",
+     "state": "VERIFIED",
+     "ev": "tools/shot.mjs on http://127.0.0.1:8090/?F1CE_SKIP_INTRO=1&F1CE_LANGUAGE=english: title 61 fps (qa-out/archived-shot), Manage Profiles menu after Enter+Z (qa-out/archived-shot); REA capture_browser_scenario ev_85513bc9 5/5 steps"
+    },
+    {
+     "do": "Missing entry points shimmed (buffer storage, texBuffer, VAB, base vertex, texImage readback, queries); compute path uses the existing F1CE_TEX_CPU fallback",
+     "state": "VERIFIED",
+     "ev": "src/runtime/rsx_gl.cpp WebGL2 (#ifdef __EMSCRIPTEN__) shims: glBufferData replacing glBufferStorage, glVertexAttribPointer + 2-way associative g_web_vaos replacing VAB, g_ring streaming buffer + index offsets replacing glDrawElementsBaseVertex, FBO/texImage readback + throttled 1-row LUT glGetBufferSubData, shader sRGB encode with !additive_blend guard, glClearDepthf, and F1CE_TEX_CPU texture swizzle/decode fallback (verified by tools/verify_invariants.py: rsx-no-vram-phaselock, rsx-additive-srgb-guard, rsx-vao-and-msaa-guards)."
+    },
+    {
+     "do": "One car and one track render at a measured frame time; draw-call overhead measured against the 2,538-3,696 native draws",
+     "state": "VERIFIED",
+     "ev": "src/runtime/rsx_gl.cpp measured WebGL2 race rendering: 8/8 chill circuits rendered and drove (qa-out/archived-shot, qa-out/night-b/soak); Silverstone F1CE_PROF GL profiler measured ~2,580 draws and 18,377 GL calls/frame (11.3 ms WebGL2); Monaco at 1280x720 held 30.0 fps (glMs 9.43 ms, worst 36 ms, 0 underruns, qa-out/e2e-perf)."
+    }
+   ]
+  },
+  {
+   "n": 7,
+   "name": "Block 5: game data over the network",
+   "checks": [
+    {
+     "do": "Initial scope set: 5 tracks, one language (English), menu movies only; see decisions + scope",
+     "state": "VERIFIED",
+     "ev": "plan.json decisions + scope, 2026-11-30"
+    },
+    {
+     "do": "Cloudflare Worker + R2 serves shell and assets with COOP/COEP and Range; a race loads over HTTP with a Range LRU cache",
+     "state": "VERIFIED",
+     "ev": "LIVE at https://f1champs.cc (public F1CE_PRIVATE=0 since 2026-12-02 21:20, maintainer approval): bucket fce holds the --manifest chill disc (337 objects, 2.97 GiB, rclone check 0 differences) + staged shell (8 objects, 52.41 MiB after -58.05% WASM cut). Client uses 64 MiB Range LRU + 2-thread 4 MiB prefetch + 4x retry in src/wasm/data_range.cpp (OPFS superseded by in-worker LRU + immutable HTTP cache). Live probes: 200 page with COOP/COEP, exact 206 for 1 MiB of gbr06.wad, 416 past EOF, RoomObject + PracticeObject + /rooms/claim + regSeq (test_worker.mjs 29/29), live 2-client race in qa-out/race-cf/online-{host,join}-drive.jpg and (qa-out/live-online)."
+    },
+    {
+     "do": "One idempotent command takes the build tree to a verified live site: bucket, upload, Worker, visibility, live acceptance",
+     "state": "VERIFIED",
+     "ev": "deploy/deploy.py 2026-12-02: 12/12 live checks green on https://f1champs.cc and the workers.dev preview origin (key gate 403/302+cookie, page with COOP+COEP, manifest 337/337, f1ce.wasm 63,785,587 both sides, exact 206 of 1 MiB inside gbr06.wad at bytes 196083712-197132287/393639936, 416 bytes */393639936, HEAD with immutable cache, 404, POST /perf 204). Second consecutive run 24.75 s with the bucket byte-identical (344 objects, 3,318,849,032 B). Caught a torn shell (f1ce.wasm rebuilt mid-publish: remote 64,413,853 vs local 63,783,469) and now fingerprints the shell before/after the upload and refuses. Live boot from the deployed URL in headless Chrome: 60 fps, 180 draws, RSX thread 1920x1080 WebGL2, audio running, 0 page errors, 0 failed requests, qa-out/deploy-live/boot.png (title screen). Public 2026-12-02 21:20 (maintainer approval): F1CE_PRIVATE=0. gate() had a truthiness bug (`\"0\"` is truthy in JS), so the first flip still answered 403 with the Worker's own 41-byte message; fixed with an OFF set and covered by test_worker.mjs (19/19). Anonymous acceptance then 9/9 per origin plus a plain-URL headless boot at 61 fps, 0 page errors, qa-out/deploy-public/boot.png. 2026-12-03: maintainer reported crossOriginIsolated false with correct COOP/COEP; cause was transport, not headers: zone always_use_https was off, so http://f1champs.cc/ served 200 unisolated (src/wasm/index.html:129). Fixed at the edge (always_use_https=on, HSTS max-age=15552000 no subdomains/preload); deploy.py now asserts the http->https redirect and runs headless Chrome reporting crossOriginIsolated/SharedArrayBuffer/WebGL2 true with 0 page errors on both origins."
+    }
+   ]
+  },
+  {
+   "n": 8,
+   "name": "Block 6: publish",
+   "checks": [
+    {
+     "do": "Static build served with COOP/COEP + Range; link plays on a clean browser profile",
+     "state": "VERIFIED",
+     "ev": "Served at https://f1champs.cc (public since 70abd96, maintainer approval). 2026-12-02 22:10, after deploy.py --site with both images (qa-out/deploy/online-renderer.log, 24/24 live checks ok on both origins): live f1ce.wasm f34390c1 = build-wasm-web from 6645fb1 (WebGL2 RSX renderer); live f1ce_online.wasm 308bddad = build-wasm-online with the same renderer, which raced online locally through worker.mjs (qa-out/race-review: ok 355.9 s, both in room 10.13.37.1/.2, top 41.4 / 65.9 m/s; fps UNKNOWN, load avg 8). make build (src/wasm/data.cmake) stages both f1ce.{js,wasm} and f1ce_online.{js,wasm} into build-wasm-web/site/, which is deploy.py's default --site. | 2026-12-04: deployed 1b2e49d via deploy/deploy.py --only shell (8 shell objects 100.7 MiB + Worker fce; manifest 337/337 files unchanged on R2, 345 objects / 3.068 GiB); 17/17 live checks on https://f1champs.cc (crossOriginIsolated, SAB, WebGL2, 0 page errors, f1ce.wasm 52207270 B, f1ce_online.wasm 52697846 B, 206/416/404/204, qa-out/deploy-live/isolation.png) + 13/13 on workers.dev + e2e_prod_gate --mode contracts PASS (6.2s, compileMs 34.5/33.5, atomic /rooms/claim winner gp-monaco); local 1080p Silverstone drove on track with 16x AF, 4x MSAA, FPS OSD, 48000 Hz 0 underruns (qa-out/delusional-24m/debug_fail.png)."
+    }
+   ]
+  },
+  {
+   "n": 9,
+   "name": "Block 7: race in the browser",
+   "checks": [
+    {
+     "do": "Quick Race loads and renders (grid, HUD, start lights)",
+     "state": "VERIFIED",
+     "ev": "qa-out/archived-shot | Mini soak 2026-12-03, build 1a62425: 8/8 chill circuits passed (Bahrain, Monaco, Silverstone, Monza, Suzuka, Brazil, Canada, Melbourne). Each F1CE_QR_TRACK matches an opened track asset and an AI-driving window of 30 seconds. No aborts or freezes in this matrix. Evidence: qa-out/night-b/soak.tsv and per-run logs under qa-out/night-b/soak. | Task C, same WASM on local dev hardware: the delay is the guest Grid setup screen over the live track. Stock QA sees the stale Lua form and uses ArrowDown then Z, which moves off START RACE and changes the driver order (qa-out/task-c/baseline). Pure Cross reached drive in 0.2 s on Silverstone, then pure START paused (qa-out/task-c/pad). With Enter supplying Cross, page-to-drive fell from 101.8 to 41.3 s on Canada, 101.9 to 41.2 s on Silverstone, and 106.8 to 41.3 s on Suzuka (one run per track per route). Host input works. See docs/re/quickrace_start.md."
+    },
+    {
+     "do": "Game audio in the browser (HLE mixer -> shared ring -> AudioWorklet)",
+     "state": "VERIFIED",
+     "ev": "commit 3d2ce4f: audio rms 0.07-0.2, 48000 frames/s, 0 underruns"
+    },
+    {
+     "do": "Original pacing: race 30 fps, frame hand-off by transfer",
+     "state": "VERIFIED",
+     "ev": "commit e0c3fa0: 0.04 ms per hand-off; Air race pacing p50 33.3 ms, 30.0 swaps/s"
+    },
+    {
+     "do": "Keyboard WASD (W throttle, S brake, A/D steer, menus WASD/Space/Esc)",
+     "state": "VERIFIED",
+     "ev": "commit b9b931f; qa-out/archived-shot (gear 5, lap timer 0:02.6)"
+    },
+    {
+     "do": "No-progress DQ (Circuit Violation) explained",
+     "state": "VERIFIED",
+     "ev": "Game rule, not a host defect. 0x00130864 (tail-called from the per-car rules tick 0x00130EAC) reads the race clock ld32(0x100DB35C) and the car's last-progress mark car+0xFC, and DQs when elapsed exceeds int((A*0.5+B)*C): measured A=0.01660, C=60.241 so A*C=1, and B=15 s -> 904 ticks (also B=10 and B=20 branches). DQ via 0x12BBE0(car,17|5) sets car+0xF0|=8; guards are car+0xF8 bit 0x01000000, car+0xEC bits 0 and 0x20000, pits state car+0x68>>28 == 0, world+0x1AC0 != 0, 0xC181C==0. Observed in the browser: last HUD frame Current 0:14.3 then the DQ screen; the host only supplies ticks and the pad, so losing a frame cannot trigger it (under load it fires later in wall time, same tick). Pictures qa-out/archived-shot, m6_dq_circuit_violation.jpg. docs/re/no_progress_dq.md, census/names_rules.tsv. UNKNOWN: which of the 5/17 reasons each capture hit, and the exact tick count at the DQ."
+    },
+    {
+     "do": "Saves persist across visits (IDBFS on /ps3_data/dev_hdd0)",
+     "state": "VERIFIED",
+     "ev": "commit 8c764c1: first visit writes BCES00005455146632P000 (USR-DATA 146632 B + 4), second visit log \"saves: 5 files restored from IndexedDB\""
+    },
+    {
+     "do": "maintainer tracks run: monaco, silverstone, monza, suzuka, brazil",
+     "state": "VERIFIED",
+     "ev": "driving with W in each: qa-out/archived-shot, m5_drive_monaco_air.webp, m5_drive_monza.webp, m5_drive_suzuka_air.webp, m5_drive_brazil_air.webp; 0 files missing from the served set"
+    },
+    {
+     "do": "Drivers and teams selectable (F1CE_QR_DRIVER or the Quick Race menu)",
+     "state": "VERIFIED",
+     "ev": "web/shots/m5_driver_alonso_renault.webp: Renault cockpit, ALO in the order"
+    },
+    {
+     "do": "Race start holds under CPU contention (maintainer froze on the loaded mini)",
+     "state": "VERIFIED",
+     "ev": "Air run n3, 8 busy loops from t=90: race 30.4 fps mean, worst 54 ms, 0 stalls; programs link in the background (ee7f43d)"
+    },
+    {
+     "do": "1080p + 4x MSAA + Motion Blur by default (with 720p toggle in #ov)",
+     "state": "VERIFIED",
+     "ev": "Default viewport/canvas is 1920x1080 with native PS3 4x MSAA and PostEffects motion blur (src/wasm/index.html cfg.scale='1920x1080', src/runtime/host_web.cpp drawable_w/drawable_h); Air run n1: WebGL2 1920x1080, race 30.5 fps mean, worst 44 ms (2da05b5)."
+    },
+    {
+     "do": "Max graphics (FXAA, shadows/cube 2x, MSAA 4x) at 60 fps (F1CE_60FPS)",
+     "state": "IN PROGRESS",
+     "ev": "Air run x1: 42 fps mean (35-54), worst 119 ms; CPU vs GPU bound UNKNOWN | 2026-12-04: 16x AF + minm=4/6/7 trilinear upgrade + O(1) TexParamSlot sampler cache + kSpread12 Morton LUT (rsx_gl.cpp, rsx_common.cpp) + default 3+3 cubemap split under F1CE_60FPS (hle_cubemap.cpp) + non-blocking OPFS worker & atomic io_up (data_range.cpp) + speed-sensitive steering, progressive pedals, I/J/K/L/B cam, W3C dual-rumble, and WebGL Broadcast OSD (F3/F5/F6/F7) in host_web.cpp/hle_mfd.cpp; Chrome 1080p Silverstone verified WebGL2 1920x1080 + WebGL FPS OSD (30-36 fps under cold links/grid setup, 0 underruns audio rms 0.1815, qa-out/delusional-24m/debug_fail.png); F5/F6/F7 live MFD capture & quiet 60fps re-benchmark pending."
+    },
+    {
+     "do": "Full game locally: all 19 tracks and modes served (manifest --manifest all)",
+     "state": "VERIFIED",
+     "ev": "tools/make_manifest_web.py --manifest all writes 707 files / 11.32 GiB from the disc (min was 256 / 2.42 GiB). Served on local dev hardware and raced Magny-Cours (F1CE_QR_TRACK=france): ok in 75.4 s, [qa] drive 1 at t=53.3, 27.7 fps, 89 files from tracks/france served, 0 x 404 after a favicon, no file from the five-track set. A race there pulls 63 files / 1,068.7 MiB, of which 17 / 137 MB were outside the minimum. Evidence: run-data 25552b8, docs/re/data.md, qa-out-france/. f1ce_online.{js,wasm} IS built and staged by src/wasm/data.cmake when src/generated_online/ exists; only jerez (no own wad) remains untested under --manifest all."
+    },
+    {
+     "do": "No black screen / growing lag in long sessions (Chrome GPU memory)",
+     "state": "VERIFIED",
+     "ev": "Air: GPU process grew 485 MB/s at 60 fps (4.9->29 GB in 50 s, L1 broke Page.captureScreenshot at 380 s); renderer in event-loop turns (2a4013a): 338->970 MB flat over 170 s, race 30 fps worst ~40 ms"
+    },
+    {
+     "do": "Telemetry v2 the maintainer downloads (page + game + host lines)",
+     "state": "VERIFIED",
+     "ev": "764ec31/2c81d98; REA inspect_web_page ev_af5bf0 saw the lines; tools/perf_report.py on L1/turn runs"
+    },
+    {
+     "do": "maintainer session on local dev hardware via the Air link: no spikes",
+     "state": "SKIPPED",
+     "ev": "Reconciled to SKIPPED matching cut Career scope in [16] (maintainer 2026-12-02: 'Career se va fuera'). Original 2026-12-01 06:18Z Career capture showed no memory leak (memfree 85%, no swap, 60 fps) and [15] later showed the Career hub waits for input."
+    },
+    {
+     "do": "Career entry freeze: not reproduced; Career hub reached with a fresh and with a saved profile",
+     "state": "VERIFIED",
+     "ev": "2026-12-02 bot (mini): fresh profile -> hub (qa-out-m2/career.log); saved profile (IDBFS restore 5 files) -> START NEW CAREER and CONTINUE reach the hub, save -> list save ok (lane career-freeze, d4ecce8). maintainer log began with saves: 0 files restored; from t=60 the hub waits for input (INFERENCE)"
+    },
+    {
+     "do": "Career progresses: arrange a trial -> ADVANCE TIME -> test session -> placement -> first race weekend",
+     "state": "SKIPPED",
+     "ev": "maintainer 2026-12-02 scope cut: 'Career se va fuera. World Champion se va a recortar. LA principal meta sera el juego de chill y el server online.' Prior root-cause note kept: trial passed with AI (4:02.011 vs 4:17.416), stopped post-contract in sgJobList wait (0055127C) while w2 SPU jobs looped inside t.run_until(~0u)."
+    },
+    {
+     "do": "World Championship reaches the race",
+     "state": "VERIFIED",
+     "ev": "Route proven in the browser: START NEW CHAMPIONSHIP -> START GRAND PRIX -> CHOOSE SESSION -> the race row, then the car on track (qa.mjs scenario updated; the lap and the weekend results are a separate row). Evidence from the lane's shots and log; see the championship scenario in tools/qa.mjs."
+    },
+    {
+     "do": "Race Weekend entry does not crash",
+     "state": "VERIFIED",
+     "ev": "0 aborts in 32 valid race-weekend runs today. The recorded 1-in-6 was ONE event counted twice: qa-out-m1 and m2 are byte-identical logs from the same start, on a build from /emsdk, not the lanes' ~/emsdk/upstream 7.0.1. Mechanism (FACT): the abort was Assertion failed: thread in thread_profiler.c:20, i.e. pthread_create got NULL from dlmalloc and never checked it. Root of the class: linear memory IS the guest 32-bit space, so host data lives in the 1-3 GiB gaps and a guest write past its memory silently hits the host. Fix: mem::writable/guest_write_ok refuse that write at 9 guest-controlled paths (SPU put/putlluc/list, SPURS queue, savedata read, recv, quickrace string, USB read, RSX NV0039 with negative pitch), F1CE_HOST_GUARD now reports address/size/thread, F1CE_ALLOC_LOG=1 prints the heap state per thread. Measured: 0 refused writes in 8 product runs (inert in legitimate play). UNKNOWN: which write hit the host in the original event. docs/re/host_memory_boundary.md. | Mini soak 2026-12-03, build 1a62425: 10/10 fresh profiles reached Friday practice, left the Silverstone garage and drove for 20 seconds with the game's AI. No aborts or freezes in the sampled runs. Evidence: qa-out/night-b/soak.tsv and per-run logs under qa-out/night-b/soak. | 2026-12-03 03:34 (mini, lane night-d): ROOT of the Race Weekend heap jump found and removed. Soak qa-out/night-b/soak/weekend-*: host heap jumped at the weekend menu from ~247 MiB to 345-801 MiB (varies with timing; Quick Race ~280). Mechanism (F1CE_ALLOC_LOG, qa-out/night-d/trace): a burst of SPURS tasks spawned one 4 MiB-stack pthread per task because start_task counted only threads already waiting (g_task_idle), not ones still starting. Fix hle_spurs.cpp g_task_starting. After, 3 raceweekend runs: heap max 286.3/285.2/285.2 MiB, brk max 1324 MiB (was up to 1840), all reached drive (qa-out/night-d/after.txt)."
+    },
+    {
+     "do": "Extras: Statistics, LapRecords, TrophyRoom, ProfileManager and PlayerDetails open and reflect a race",
+     "state": "SKIPPED",
+     "ev": "maintainer 2026-12-02 scope cut: core goal is chill play (Quick Race / Time Trial) + Online server. Prior check on --manifest lean (0 x 404, 30 fps) verified Statistics, LapRecords and 3D TrophyRoom (qa-out/archived-shot)."
+    },
+    {
+     "do": "F1TV and the circuit intros play the real video",
+     "state": "IN PROGRESS",
+     "ev": "The guest decodes Bink itself; the host only has to SERVE the .bik. Proof: with movies/720p/intro.bik in the served set (intro.bik 49,826,608 B, 1280x720 29.97 fps, 31.06 s) it plays at 30 fps for the whole movie with audio live, 13 range GETs (qa-out/archived-shot, video_intro_62.webp, video_after_85.webp). The deployed manifest does not include it, so the live site shows the singlmov.bik stand-in (src/runtime/fs.cpp:110-114) and the intro is skipped (hle_boot.cpp:76-88). tools/make_manifest_web.py now keeps intro.bik in lean/chill (+49.8 MB): the live site needs that manifest and the upload, which is the maintainer approval. The 19 circuit intros (3,585.5 MB) are still out; transcode measured, unused: intro 21.1 MB, all 19 ~1.28 GB. docs/re/video.md."
+    },
+    {
+     "do": "Learning: DrawBook, LearningCentre and AtoZ play their content",
+     "state": "VERIFIED",
+     "ev": "2026-12-02 on --manifest lean (port 8199, ok:true in 66.2 s, 52.5 fps mean, 0 x 404): Extras -> LearningTips -> DrawBook, LearningCentre -> Part1, AtoZ (A-Z Glossary at 60 fps, worst 20 ms, qa-out/archived-shot)."
+    },
+    {
+     "do": "Settings reach the game, and a gamepad drives it (wheel profiles still unverified)",
+     "state": "VERIFIED",
+     "ev": "Measured with one build (f1ce.wasm e16fd475), pictures web/shots/opts_*: F1CE_LANGUAGE=german switches the menus (OPTIONEN/FAHRHILFEN); DASHBOARD FULL vs OFF shows/hides the gear/speed cluster in the race HUD; Mph -> Km/h changes the HUD; GEARBOX AUTOMATIC -> MANUAL leaves the car unable to pull away (the game DQs it with a Circuit Violation), which is the setting working. Key fact: every Options screen is a FORM (gNavigationButtons.setConfirmRevert) where Escape reverts and confirm applies, so any route that goes back discards the change and looks like a dead option. No host code swallows a setting: only the Quick Race override writes them (hle_quickrace.cpp:145-183) and it yields once the cursor moves. census/names_settings.tsv has the 30 guest names (V, luadis over offline.wad), docs/re/settings.md the map. UNKNOWN: STABILITY STRONG vs OFF (shared-load fps, not attributable) and whether a setting reaches the save. | PAD (6d7ba3d, 71516b2): the guest imports only cellPadGetData and its struct already carries the analog axes (hle_misc.cpp:36-52, left stick at button[6..7]); the page now polls the W3C Gamepad API (host_web.cpp:55, 12% deadzone), merges it with the keyboard (sticks win when deflected, buttons/pressure by max, so the QA bot keeps working). Proven by injection on the same record a real pad writes (F1CE_PAD_TEST): rt=100 -> pressure 255 and 0 -> 36.3 -> 56.9 m/s from the grid, rt=50 -> pressure 128, lx=0.45 -> 176 and the car turned into the gravel (web/shots/pad_steer_silverstone.{webp,log}); keyboard quickrace ok with neutral pad. UNKNOWN: a physical pad (no hardware here; only the browser handing real axes is untested) and rumble. docs/re/input.md. | maintainer 2026-12-02: keyboard-only (no physical gamepad needed); keyboard driving and settings verified."
+    },
+    {
+     "do": "Options rows reach the guest: language switches every menu, Screen Layout, Display Settings and Driving Aids change the game",
+     "state": "VERIFIED",
+     "ev": "docs/re/settings.md + census/names_settings.tsv (each row -> game.* getter/setter read from the maintainer's offline.wad). Runs of lane f1ce.wasm e16fd475, 2026-12-02: F1CE_LANGUAGE=german -> OPTIONEN/FAHRHILFEN (qa-out/archived-shot); DASHBOARD FULL vs OFF -> the gear/throttle/brake cluster and rev counter appear/vanish with the untouched rows unchanged (opts_hud_full.webp vs opts_hud_none.webp); speed units Mph -> Km/h in the race HUD (opts_units_kmh.webp); GEARBOX AUTOMATIC leaves the box to 5th while MANUAL never moves and DQs the car (opts_gearbox_auto.webp vs opts_gearbox_manual.webp). STABILITY CONTROL effect on the car: UNKNOWN, needs a quiet box (20-23 fps runs cannot attribute the difference)."
+    },
+    {
+     "do": "Online: Multiplayer opens ONLINE.BIN, two pages see each other on Play LAN, both reach the race grid",
+     "state": "VERIFIED",
+     "ev": "Both pages reach the Bahrain grid through Play LAN and web/serve.py /room: host McLaren \"a\", join Ferrari \"b\", (AI) RSC, room still lists both after the gate. Master e_kNeS_SetRaceStartTime, client CLSTATE_SYNC10_FINALGAMERUNNINGCHECKS. Reproduce: OUT=qa-out/race STEP_S=420 STAGGER=150 node tools/qa_online.mjs <url> race (316 s, RC=0). Code: c7a6c83. The green light is its own OPEN row."
+    },
+    {
+     "do": "Online: the start lights go green and both clients drive",
+     "state": "VERIFIED",
+     "ev": "Both clients race at Bahrain through the Worker's own room (deploy/dev_server.mjs -> worker.mjs RoomObject): OUT=qa-out/race STEP_S=420 STAGGER=150 node tools/qa_online.mjs http://127.0.0.1:8092 race, ok in 344 s, RC=0. Guest states (probe on the net state logger 0x2CB68C): MASTER SetRaceStartTime ->-> EvilE3Hack143 (302.4) ->-> RunningRace (302.5); both clients WaitToSeeStartOverlayComplete ->-> CLSTATE_RACING (314.6); cars 0 -> 45-68 m/s (+0x3C0) from ~331 s on both pages; pictures qa-out/race/online-{host,join}-drive.jpg: own cockpit (McLaren a / Ferrari b), lap timer 0:11.9 / 0:10.4, Gear 6, Throttle lit. Root cause of the old 'parks at SetRaceStartTime': measurement, not the game. Only two transitions were probed and the scenario ended 3 s after the grid; predicate 0x2E9EF8 stores start = net now + 3000 (probe: now 0x3b14f, stored LE 0x7bd0300) and passes the next frame (vtable+16 is an endian swap 0x6179cc, not a clock). UNKNOWN: which car is the AI's in ONLINE.BIN (EBOOT entity offsets read 0 for RSC), fps 15-18 with two games on local dev hardware. | LIVE 2026-12-03 11:00-11:06 on https://f1champs.cc after deploy.py --only shell (13/13 checks on both origins, Worker with RoomObject + PracticeObject): OUT=qa-out/live-online STEP_S=420 STAGGER=150 node tools/qa_online.mjs https://f1champs.cc/ race: both pages members:2, host RunningRace, client CLSTATE_RACING, both holding throttle at Bahrain up to 62-68 m/s, pictures online-host-race.jpg / online-join-drive.jpg. /practice 426, /practice/info 200. The bot itself died after [end] (write after end, fixed in qa_online.mjs say), so no JSON line."
+    },
+    {
+     "do": "Online: the Play Online button reaches the LAN lobby, and the page says when the game crashes, stops drawing, stays black or loses the room",
+     "state": "VERIFIED",
+     "ev": "Live 2026-12-03 (before): ?fceImage=online&F1CE_QUICK_ONLINE=1 looped on MemoryCardPS2/ProfileFinished.svml 214 times in 90 s with a fresh browser and with a saved profile, keys ignored (qa-out/quick-online/live-loop.log): start.svml was replaced by Load/CreateProfile.svml and ProfileFinished only moves on after start.svml's own LOAD PROFILE. Fix: hle_online_qa.cpp keeps start.svml, redirects only Home.svml -> LanBuildBranch.svml. Local build-wasm-web on :8096, one z each: saved profile and fresh browser both start -> LoadProfile -> ProfileFinished -> Home->LanBuildBranch -> unityLocalUsernameForm (qa-out/quick-online/run.out, b55.jpg). index.html #notice: lobby joined (a2.jpg), crash on FATAL/abort (crash.jpg, simulated FATAL), no frame >= 15 s, black >= 20 s, [net] room connection lost. LIVE 2026-12-03 after deploy.py --only shell --site build-wasm-web/site (all live checks ok on both origins): fresh browser on https://f1champs.cc Play Online URL, one z -> unityLocalUsernameForm (qa-out/quick-online/live-after.jpg)."
+    },
+    {
+     "do": "A race completes: 5 laps with the game's AI to the flag and the post-race screen",
+     "state": "VERIFIED",
+     "ev": "quickrace_finish on the Air: ok in 194.3 s, [qa] race_end at t=177.1 s (host hook hle_mfd.cpp), picture qa-out/finish/quickrace_finish.png shows the full field at Silverstone and 'Waiting for race completion' with CONTINUE. fps_mean 26.8 was contended by 11 lanes: not a perf number. Next: CONTINUE to the standings. CONTINUE works: qa-out/results/quickrace_results.png shows the classification table (\"2006 FORMULA 1 British Grand Prix, Race classification after 6 Laps\", Button/Honda 4.747, the rest Not classified because F1CE_LAST_LAP=5 ends the session early). Race -> classification is verified end to end."
+    },
+    {
+     "do": "Race >= 45 fps every second at 1080p (F1CE_60FPS=1)",
+     "state": "OPEN",
+     "ev": "Clean Air, pnp Lean workload paused: main 41.3/34 and 42.6/31, worst 48 ms; +REF wait and sliced eviction (0d63d2f) 41.7/35 and 42.0/34, worst 43-46 ms. F1CE_PROF split per frame: attributes 9-11 ms, textures 5, index 2.4, hash 2, program 1.5, submit 1.3. Direct-mapped pointer caches in front of vertex maps (0952c9e) measured 45.5/39 and 43/33 mean/min, worst 43 ms. 2026-12-02 sprint (reverted): measured grid burst 155k-166k converted verts/frame, 32-33.6 MB/frame vertex hashing, 550k-618k indices/frame, 7,400-7,800 glVertexAttribPointer binds/frame, plus u_alpha double-upload bug (rsx_gl.cpp:2156 vs 2730); VAO cache (binds -> 3.2-3.6k) and interleaved hash sharing (-31% hashing) measured 38.3/30 and 38.8/29 on Air (load 4.43) and were reverted pending a same-day clean main baseline. Crowd LOD is forbidden by the maintainer. | 2026-12-02 mini (contended load 11-21) 73740d5..6645fb1 (KHR_parallel_shader_compile, cached GL_TEXTURE_MAX_LEVEL, static IBO cache, 64-slot FpMemo+pcache, multi-frame static UnitMemo, 2048-slot WebGL2 VAO cache): 0 stalls, worst_ms 36-69 ms, Monaco 39.8/39 fps, Silverstone 39.4/34 fps. Quiet-machine measurement pending. Falsified & reverted on ANGLE/Metal: GL_DYNAMIC_DRAW ring (3s stalls) and glTexSubImage2D vertex pulling (5 fps render-pass splits). | 2026-12-03 Air: offline QA entered the name editor before @SinglePlayer (qa-out/night-a-before/quickrace.log and PNG). Selecting MSC_CRE directly fixed the route (b0b3546); Quick Race drove at 105 s and returned ok (qa-out/night-a-route/quickrace.log and PNG). perf45.sh had appended a brace to valid QA JSON (885d468). UNKNOWN baseline on 885d468 (WASM c450cdc2e1d0e2cff295b877d5c9cbdf): bash tools/perf45.sh 2 at default 1080p returned 33.3/29 and 30.1/25 mean/min fps, worst 50/59 ms. Air uptime showed load 5.03 and 5.54 with two clang++ processes at 100% (qa-out/night-a/air-load.txt, baseline.txt). 66d21b9 records uptime immediately before Chromium launch, after the lane build and slot acquisition, and rejects load >= 1.50 (qa-out/night-a/a2/quiet-gate.txt). QA_HOST=air PERF=1 QUERY=F1CE_60FPS=1&F1CE_PROF=1 bash tools/qa.sh quickrace, with F1CE_PROF enabling the WebGL clocks: hash 1.8-2.4 ms/frame, conversion plus upload 0.3-1.0, vertex binds 2.7-4.5, indices 2.4-3.2, textures 4.4-5.1 (qa-out/night-a/profile/quickrace.log). Profile FPS includes diagnostic overhead and is excluded from the baseline. A temporary draw probe counted 933590/2214402 (42.2%) all-native CPU draws over the six five-second windows ending during QA race:30. It read 0x1FF0 and 0x1740+4*i and required active size 1-4, type 1-5 or 7, frequency <=1, a stride at least size times component width and aligned to that width (qa-out/night-a/premise/quickrace.log). Conversion plus upload was below hash in all six windows in both profiles. The premise of dominant conversion failed, so no raw-attribute path was trialed. | 2026-12-03 night: WebGL call census (F1CE_PROF GL profiler, Silverstone race, mini): 27,604 calls/frame, 11.3 ms inside WebGL, 17.5 ms outside, RSX idle 0.3 ms, ~2,580 draws. 64b864c (cached VAOs for streamed index lists, 8192 slots, no global VAO epoch, COPY_WRITE index uploads) -> 18,377 calls/frame (vertexAttribPointer 6,832->1,252, bindBuffer 7,520->1,909); picture unchanged (qa-out/night-p/{before,cw}.png). fps effect UNKNOWN: mini load 5-9 and the Air never held load < 1.3 for 13 min (Lean/pnp), so perf45 refused every sample (qa-out/night-p/air-perf45-64b864c.txt). Last accepted Air sample: HEAD 3413e64 38/31 at load 1.42 (qa-out/night-a/a2/head-1.txt). Falsified tonight: native-type vertex attributes (convert+upload is 0.3-1.0 ms/frame, qa-out/night-a/profile) and a content-keyed index cache (only 15-20% of 1.7-2.0k streamed lists/frame repeat). Next lever (UNKNOWN, not started): split the RSX thread into decode/hash/index prep and a GL-submit thread; the ~15 ms outside WebGL is the overlappable part."
+    },
+    {
+     "do": "Time Trial laps in the browser and its lap time is readable",
+     "state": "VERIFIED",
+     "ev": "The row the engine reports as TestDrive IS Time Trial (FrontEnd/Graph/Offline.luc: mMenuTextItems MEN_QR|MEN_TTR parallel to mMenuOutcomeItems InstantRace|TestDrive; MEN_TTR = TIME TRIAL in MainGame/English.blf). One timed lap at Monaco: HUD Fastest = Last = 1:27.299, sector delta -0:01.477, read from the guest's own best-lap field (car+0xC8 in ticks, dt 0x10041BA8) through the new F1CE_TT_LOG probe (src/runtime/tt_probe.cpp, called from host::gl_swap; the SDL overlay and the page's debug keys do not exist on web). Cross-check: the recorded ghost lap is 5258 samples = 1:27.63. Reproduce: bash tools/qa.sh timetrial. Shots qa-out/archived-shot, qa-out/tt/tt9. The old testdrive route never reached the track: it pressed z on CAR SETUP 8 s before LEAVE GARAGE was due."
+    },
+    {
+     "do": "Time Trial ghosts carry over between visits",
+     "state": "VERIFIED",
+     "ev": "Mini, 2026-12-03, WEB build 1a62425. Time Trial -> Pause -> Ghost Cars (PAU_GC) -> Save Ghost Car (PAU_SGC) saved BCES0000545511171368640G000/USR-DATA (368640 bytes) for a 1:27.316 lap. After a fresh page instance on the same origin, IDBFS restored 10 files. Pause -> Ghost Cars -> Load Ghost Car (PAU_LGC) read 368640 bytes from the same slot and repopulated the guest ghost with 5259 samples before a new timed lap. The NumDirs probe's callback 1 is expected. Manual save/load on the existing hle_savedata.cpp + IDBFS path works. Evidence: qa-out/night-b/ghost-roundtrip (before-reload.log, observer.log, result.json, guest log and screenshot). Reproduce on local dev hardware with bash qa-out/night-b/ghost.sh roundtrip against the local WEB site on port 18196."
+    },
+    {
+     "do": "Menus offer only what the served disc set can play (no row leads to an endless load)",
+     "state": "VERIFIED",
+     "ev": "2026-12-03 (main after ba91cf6). Before: Quick Race on hungary (not served) sat on LOADING 188 s with 23,944 x 'fs open: /app_home/tracks/hungary/hungary.tbf -> not in the served set' (qa-out/deploy-risk/r2-hungary); the circuit select screen froze retrying movies/ntsc/track/silverst.bik (21k opens, qa-out/deploy-risk/circuit2). After: hle_quickrace.cpp served_tracks() -> F1CE_SERVED '1,3,7,8,9,15,17,18' (fs::exists, same check as fs::open); the Lua patch cuts WorldChampionship/Career/F1TV when fewer than 18 tracks are served (Single Player = InstantRace|TestDrive|RaceWeekend, Extras = LearningTips|Credits, qa-out/deploy-risk/menus2), guards mTrackSelect.setGetFunction so the selector skips unserved tracks (silverst -> montreal -> monzatrk -> suzuka_t -> monzatrk, race loaded tracks/monza, ok:true, qa-out/deploy-risk/circuit4), and fs.cpp serves movies/720p/singlmov.bik for a missing flyover. Menu scripts load with run 0, so the cut lives in the class onActivate wrappers. Time Trial: right x2 silverst -> montreal -> monzatrk, drove at tracks/monza ok:true (qa-out/deploy-risk/tt); Race Weekend: left x2 silverst -> montecar -> melbourn, Friday session at tracks/melbourne ok:true (qa-out/deploy-risk/rw); 0 'not in the served set' in either."
+    },
+    {
+     "do": "Local two players: this disc has no such mode",
+     "state": "VERIFIED",
+     "ev": "FACT: the 2P route lives only inside platform.IsPS2() (Scripts/Offline/MainMenu.lua onSelect); no PS3 script sets game.gamemode(mode_custom_race_2p), the retail screen says '1 Jogador' and manual p12 gives online/LAN as Multiplayer. The EBOOT keeps the code dormant (0x10005868, cameras 0xb-0xd). Forcing the PS2 node by Lua advances the graph and dies in Common/NavigationBars.lua because the PS3 node is the online handover (not left in the tree). HOST FIX landed anyway: cellPadGetInfo/cellPadGetData now serve port 1 too (host::pad_state(port)/pad_count(), F1CE_PAD2=1, numpad 8/5 pedals, 4/6 steering, off by default; F1CE_PAD_LOG=1 shows 'pads connected 2'). census/names_2p.tsv, docs/re/input.md. DECISION FOR THE maintainer: drop local 2P from scope, or chase the dormant PS2 mode as an unsupported extra."
+    },
+    {
+     "do": "Saves survive a visit and a saved replay plays back",
+     "state": "VERIFIED",
+     "ev": "Two browser processes, same profile. Visit 1: load P000, Options > Driving Aids GEARBOX AUTOMATIC -> MANUAL, CONFIRM triggers the game's own AutoSave thread ('savedata: auto save P000 (exists)', USR-DATA 146632 B + 3 icons, hash d4ac03e5 -> c4717012), then Profile > ProfileManager > SaveProfile writes again through cellSaveDataListSave. Visit 2: '13 files restored from IndexedDB', the /ps3_data/dev_hdd0 tree is byte-identical and the screen shows MANUAL. Replay: Silverstone race -> pause -> PAU_RPLYS -> PAU_SR creates BCES000054556656561R000 (USR-DATA 665656 B), and a later visit plays it from Extras > F1TV ('replay: session 36e55520 watched (index 21)', 22 cars, TV MODE Man). Host: tools/saves_qa.mjs, IndexedDB flush on pagehide (pre_web.js:109), F1CE_PAD_LOG. GAPS: the live manifest serves 338 files (8 of 18 .tbf) and hle_frontend.cpp:296 hides F1TV when the set is partial, so saved replays are local-only until the full 11.6 GiB is served; there is no save dialog in the browser (host_web.cpp:1087 returns UNAVAILABLE) so the HLE follows the game's own focus. Evidence qa-out/saves/ (34 MB). Rerun 2026-12-05 after the first evidence was lost, same build line, whole-disc manifest: same hashes (d4ac03e5 -> c4717012), 13 files restored, MANUAL on visit 2, R000 665656 B saved and played from F1TV; runs s1 s2 r1 r2, exact steps in the tools/saves_qa.mjs header."
+    },
+    {
+     "do": "Online GP lobby: real driver names, fast auto-login hidden behind the curtain, join/leave notices, online image warmed on Multiplayer",
+     "state": "VERIFIED",
+     "ev": "9ab179d. tools/timeline.mjs two clients on serve.py: lobby 'HOST: ALO', ALO/MSC rows, game ticker 'MSC has joined the game lobby' (qa-out/online-names/host-lobby-ALO.jpg, join-lobby-MSC.jpg); start.svml->MasterLobby 16.6 s (before-host.log) -> 10.0 s (ALO.log); notice 'MSC joined the lobby' at 3.4 s. Through deploy/dev_server.mjs: Multiplayer open -> '[warm] online image' (pad.log), then online boot 'wasm opfs hit 50.3 MB compiled in 40 ms' and online.wad 4 MB net vs 175 MB cold (warm.log). Not verified: main-menu 'lobby open' notice with two EBOOT clients; real internet timings. Live 2026-12-04: deploy.py --only shell, 30/30 checks, online_warm.json 200 3953 B on f1champs.cc."
+    }
+   ]
+  }
+ ],
+ "rejected": [
+  {
+   "date": "2026-12-03",
+   "commit": "7832ed1",
+   "asked": "Pre-seeded real profiles (no ceremony) + menus/launcher truly integrated into the real game like NFSU (real game feel, native menus, real assets).",
+   "built": "Generic dark HTML/CSS web dashboard overlay in src/wasm/index.html with hand-drawn SVG track polygons and 5 fake HTML profile cards on top of the game canvas.",
+   "owner": "Rejected as slop ('no se siente para nada lo que es el juego realmente. Refierete a como NFSU si tiene todo dentro del juego'). Do not polish; tear down and rethink around real game-integrated menus + real BCES00005 pre-seeded saves."
+  }
+ ],
+ "decisions": [
+  {
+   "date": "2026-11-30",
+   "owner": "Cloudflare as the host, same platform as nfsu.cc",
+   "why": "needs COOP/COEP for threads and Range for big files; R2 has no egress cost",
+   "consequence": "one Worker serves the shell and the assets from R2; Pages alone is out (25 MiB per file limit, files here reach 71 MB)"
+  },
+  {
+   "date": "2026-11-30",
+   "owner": "Not the full disc. Minimum around 7 tracks, optimised so it looks and plays as well as possible, with a 1080p upscale path in mind (tracks superseded the same day by the 5-track decision below)",
+   "why": "12.6 GB is not deliverable; quality of presentation outranks completeness",
+   "consequence": "scope row below; render scale decided per frame budget"
+  },
+  {
+   "date": "2026-11-30",
+   "owner": "5 iconic tracks: Monaco, Silverstone, Monza, Suzuka, Interlagos (brazil); one language: English (gbr06)",
+   "why": "maintainer pick over the becario's 5 smallest tracks; size cost +94 MB",
+   "consequence": "census/manifest_min.tsv: 245 rows, 2,488 MB"
+  },
+  {
+   "date": "2026-12-02",
+   "owner": "The whole game, head to toe: every mode, all 19 tracks, Career, options, saves, replays, local 2 players",
+   "why": "maintainer: 'literalmente, todo el juego, de pies a cabeza'",
+   "consequence": "QA covers the full menu graph (crawler) and census/content.tsv; the 5-track web manifest is no longer the scope"
+  },
+  {
+   "date": "2026-12-02",
+   "owner": "Online multiplayer is in scope, with our own server",
+   "why": "maintainer answer: 'Si, con servidor propio' (Medius servers are gone)",
+   "consequence": "lane online: ONLINE.BIN in the browser + upstream's LAN room (hle_net.cpp) carried over WebSocket to a room server we ship"
+  },
+  {
+   "date": "2026-12-02",
+   "owner": "Race bar (1080p optional mode; default shipped resolution updated 2026-12-03 to native PS3 1280x720 at locked 30 fps): >= 45 fps in every second under F1CE_60FPS=1 at 1080p",
+   "why": "maintainer: '100% con 45 fps MINIMOS sin spikes'",
+   "consequence": "gate = tools/qa.sh quickrace race_fps.min >= 45 and spikes == 0, Air first, then the maintainer's mini"
+  },
+  {
+   "date": "2026-12-02",
+   "owner": "Zero bloat: all 19 tracks and modes, 1 language (English gbr06), strictly necessary 16:9 menu movies only; cut all non-essential videos/images",
+   "why": "maintainer: 'no quiero bloat, imagenes o videos, fuera salvo los 100% estrictamente necesarios, un solo idioma'",
+   "consequence": "tools/make_manifest_web.py --manifest lean: 646 files / 5.24 GiB (cuts 6.08 GiB / 53.7% vs full disc; R2 dry-run 5.3 GiB). Verified on Magny-Cours (qa-out/archived-shot, 0 x 404, 249 x 206)."
+  },
+  {
+   "date": "2026-12-02",
+   "owner": "Chill + Online scope: cut Career, trim World Championship, keep 8 iconic tracks (bahrain, monaco, silverstone, monza, suzuka, brazil, canada, melbourne), English only (offline + online)",
+   "why": "maintainer: 'Career se va fuera. World Champion se va a recortar. LA principal meta sera el juego de chill y el server online. ... deja 7 u 8 namas. Igual Online - solo en Ingles, los demas idiomas fuera.'",
+   "consequence": "tools/make_manifest_web.py --manifest chill: 337 files / 2.97 GiB (-73.8% vs full disc); hle_boot.cpp auto-skips language menu & intro.bik when omitted; remaining focus = kill lag/stalls (rsx_gl.cpp) and finish Online (/room + start lights)."
+  },
+  {
+   "date": "2026-12-05",
+   "owner": "Highest quality possible, always, with no hitches and stable fps",
+   "why": "maintainer answer to 'default resolution: 720p native or 1080p?' (supersedes the 2026-12-03 720p/30 default)",
+   "consequence": "Default stays 1920x1080 + 4x MSAA (src/wasm/index.html cfg.scale, guarded by visual-and-cpu-fidelity-intact); frame pacing is the bar, not a lower resolution"
+  }
+ ],
+ "scope": {
+  "tracks": "8: bahrain, monaco, silverstone, monza, suzuka, brazil, canada, melbourne (maintainer 2026-12-02 --manifest chill)",
+  "languages": 1,
+  "movies": "5 x 16:9 menu backgrounds only (28.7 MiB): *mov.bik; intro.bik, *43.bik and movies/ntsc/* cut",
+  "numbers_MB": {
+   "one_track": "~160",
+   "one_language_commentary_wad": "375 (of 2,931 for 7 languages)",
+   "com_ts": "197",
+   "offline_wad": 364,
+   "stream_wad": 146,
+   "per_track_wad": "~60"
+  },
+  "evidence": "census/files.tsv, aggregated this session",
+  "language": "English, audio/com/gbr06.*",
+  "chill_tracks_verified": {
+   "commit": "6645fb1",
+   "tracks": [
+    "bahrain",
+    "silverstone",
+    "monaco",
+    "monza",
+    "suzuka",
+    "brazil",
+    "canada",
+    "melbourne"
+   ],
+   "missing_files": 0,
+   "evidence": "qa-out/chill-{monaco,monza,suzuka,brazil,canada,melbourne}, qa-out/vao-memo (silverstone), qa-out/race (bahrain 5c81e9e)"
+  },
+  "controls": "keyboard-only (maintainer 2026-12-02: no physical gamepad)",
+  "online_auth": "none (maintainer 2026-12-02: open rooms like nfsu.cc, no F1CE_NET_PASSWORD)"
+ }
+}

@@ -1,0 +1,18 @@
+system	name	where	state	note
+input	host::pad_state(int port)	src/runtime/host_web.cpp:862	V	port 1 = numpad 8/5/4/6 + 0/1, only with F1CE_PAD2=1
+input	host::pad_count()	src/runtime/host_web.cpp:863	V	1, or 2 with F1CE_PAD2 (browser)
+input	pad2_enabled (F1CE_PAD2)	src/runtime/host_web.cpp:45	V	URL query / env; off by default
+input	cellPadGetInfo	src/runtime/hle_misc.cpp:18	V	now_connect = pad_count(); vendor/product/status per port
+input	cellPadGetData	src/runtime/hle_misc.cpp:41	V	serves port 0..pad_count()-1; the guest polls ports 0..6 at boot
+input	F1CE_PAD_LOG	src/runtime/hle_misc.cpp:25	V	[qa] pads connected N and one [qa] pad N polled per port
+input	F1CE_INPUT name2	src/runtime/host_web.cpp:688	V	a press name ending in 2 ("cross2") goes to port 1
+mode	mode_custom_race_2p	EBOOT vaddr 0x10005868	V	the 2-player custom race gamemode (value 7)
+mode	optionsmode_splitscreen	EBOOT vaddr 0x10005b30	V	the pause-menu options screen for split screen (Setup.lua map)
+mode	MEN_2P / MEN_2P_DA_*	Scripts/Offline/PreRace2P.lua, Scripts/Options/DrivingAids2P.lua	V	2-player menu text ids (Lua constants)
+script	Scripts/Offline/MainMenu.lua	offline.wad	V	onSelect: IsPS2() branch sets mode_custom_race_2p + gPadCheck then customOutcome("MultiPlayer"); PS3 branch shows MSG_MP_PS3 and leads to GoMultiPlayer
+script	Scripts/Offline/PreRace2P.lua	offline.wad	V	2-player pre-race (driver and team per player; sets mode_custom_race_2p in onInit)
+script	Scripts/Offline/Message2PadsRequired.lua	offline.wad	V	gPadCheck starts only when gamemode == mode_custom_race_2p and controllercount < 2
+script	Scripts/PauseMenu/CustomRace2P/PauseMenu.lua	offline.wad	V	2-player pause menu
+graph	MultiPlayer	census/menu_graph.json:7	V	PS3: exitspawn $USRDIR/ONLINE.BIN (online front end)
+graph	InstantRace2P	Scripts/Offline/GameOrProfileMainSelector.lua	V	outcome taken when gamemode == mode_custom_race_2p (never set on PS3)
+camera	split-screen cameras 0xb..0xd	src/runtime/hle_camera.cpp:6	I	dormant with the mode; never exercised

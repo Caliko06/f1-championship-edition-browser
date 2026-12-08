@@ -1,0 +1,119 @@
+{
+ "self": {
+  "path": "PS3_GAME/USRDIR/EBOOT.BIN",
+  "bytes": 8293560,
+  "md5": "ad4a1a8dbd52a185fb81ad9dfabab4e5",
+  "magic": "0x53434500",
+  "version": 2,
+  "key_revision": "0x1",
+  "header_type": 1,
+  "metadata_offset": 1040,
+  "header_len": 2432,
+  "elf_filesize": 8291128,
+  "self_filesize": 3,
+  "elf_offset": 8290616,
+  "segments": 0
+ },
+ "elf": {
+  "path": "census/EBOOT.elf",
+  "bytes": 8291128,
+  "md5": "345d5fa5510d6dedbaf89d72a124c861",
+  "image_hash": "4503745b63b99d73",
+  "e_type": 2,
+  "machine_hex": "0x15",
+  "entry": "0x6e2478",
+  "phnum": 8,
+  "shnum": 64,
+  "phoff": 64,
+  "shoff": 8288184,
+  "base": "0x0",
+  "filesz": 8291128,
+  "segments": [
+   {
+    "type": 1,
+    "flags": 5,
+    "offset": 0,
+    "vaddr": 65536,
+    "filesz": 7142624,
+    "memsz": 7142624,
+    "align": 65536
+   },
+   {
+    "type": 1,
+    "flags": 6,
+    "offset": 7143424,
+    "vaddr": 7208960,
+    "filesz": 229244,
+    "memsz": 229244,
+    "align": 65536
+   },
+   {
+    "type": 1,
+    "flags": 4194308,
+    "offset": 7405568,
+    "vaddr": 268435456,
+    "filesz": 206432,
+    "memsz": 206432,
+    "align": 65536
+   },
+   {
+    "type": 1,
+    "flags": 6291462,
+    "offset": 7667712,
+    "vaddr": 268697600,
+    "filesz": 554496,
+    "memsz": 13307760,
+    "align": 65536
+   },
+   {
+    "type": 1,
+    "flags": 106954758,
+    "offset": 8222208,
+    "vaddr": 0,
+    "filesz": 0,
+    "memsz": 0,
+    "align": 65536
+   },
+   {
+    "type": 7,
+    "flags": 4,
+    "offset": 7372664,
+    "vaddr": 7438200,
+    "filesz": 4,
+    "memsz": 500,
+    "align": 8
+   },
+   {
+    "type": 1610612737,
+    "flags": 0,
+    "offset": 7142552,
+    "vaddr": 7208088,
+    "filesz": 32,
+    "memsz": 32,
+    "align": 8
+   },
+   {
+    "type": 1610612738,
+    "flags": 0,
+    "offset": 7142584,
+    "vaddr": 7208120,
+    "filesz": 40,
+    "memsz": 40,
+    "align": 4
+   }
+  ]
+ },
+ "online": {
+  "bin": {
+   "bytes": 10179192,
+   "md5": "1e759bef40f4f5464b888cd424c537a9"
+  },
+  "elf": {
+   "bytes": 10176760,
+   "md5": "8c0064824f1a41165ac339dde8a37679",
+   "image_hash": "3e651d039bca2e80"
+  },
+  "note": "upstream self_decrypt EXPECTED_HASH/ONLINE_HASH matched: this is the 01.00 disc its recomp targets"
+ },
+ "how": "tools/dump_elf.cpp + up/runtime/self_decrypt.cpp, built this session; keys are the public APP revision 1 keys"
+}

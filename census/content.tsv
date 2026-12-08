@@ -1,0 +1,131 @@
+kind	name	how_to_reach	source
+mode	Quick Race	Single Player > Quick Race	up/PROGRESS.md:35;src/runtime/hle_quickrace.cpp:1
+mode	Time Trial	Single Player > Time Trial: the second row, reported to the bot as TestDrive (MEN_TTR); START RACE > LEAVE GARAGE starts the car	docs/re/timetrial.md;src/tools/ptbr_blf.py (MainGame/English.blf MEN_TTR);qa-out-tt/tt7
+mode	GP Weekend	Single Player > GP Weekend	web/plan/plan.json
+mode	World Championship	Single Player > World Championship	web/plan/plan.json
+mode	Career	Single Player > Career	web/plan/plan.json;web/plan/plan.json:263
+mode	Multiplayer LAN	Multiplayer > Play LAN	up/launcher/options.cpp:380;src/runtime/hle_net.cpp:5
+mode	Online multiplayer (ONLINE.BIN)	Multiplayer; the Medius servers are gone, the front end is SCE-RT Unity	src/runtime/hle_net.cpp:3;docs/BLUEPRINT.md:12;web/plan/plan.json:269
+mode	Two-player split screen	Not in this PS3 build (2026-12-02): the main menu's MultiPlayer item is online only (confirm "Are you sure you want to go to the Multiplayer feature?" = MSG_MP_PS3, then outcome GoMultiPlayer -> exitspawn ONLINE.BIN). The 2-player entry is the PS2 front end's: Scripts/Offline/MainMenu.lua onSelect sets game.gamemode(mode_custom_race_2p) only inside platform.IsPS2(), then Scripts/Offline/PreRace2P.lua runs; the PS3 guest keeps that code (mode name at 0x10005868) but nothing sets it. Retail box: 1 Jogador; manual: MULTIJOGADORES = online/LAN only. This build's Lua patch replaces the same item with its online paddock (FREE PRACTICE ONLINE | GRAND PRIX ONLINE | BACK, src/runtime/hle_frontend.cpp:1085)	offline.wad Scripts/Offline/MainMenu.lua (census/names_2p.tsv); census/menu_graph.json:7; online.wad Local/StartRace.svml; game/.../Capas/Capa.jpg; manual page 12; qa-out/2p (2026-12-02 runs)
+mode	Manage Profiles	Press Start > Manage Profiles	up/PROGRESS.md:21;up/PROGRESS.md:1074
+mode	Profile creation (driver, team)	Manage Profiles > Create (cellSaveDataListSave, new profile save)	up/PROGRESS.md:1074;up/PROGRESS.md:25
+feature	Practice session	World Championship > START NEW CHAMPIONSHIP > START GRAND PRIX (RACE CAR EVOLUTION) > START EVOLUTION (MEN_GPW_SE) on the weekend hub; END SESSION (MEN_GPW_QS, then YES) closes it and the garage lists what is left	tools/qa.mjs championship_weekend; offline.wad Frontend/Scripts/PauseMenu/RaceWeekend/MainMenu.lua (hub rows MEN_GPW_SE, MEN_GPW_QS)
+feature	Qualifying session	World Championship > START NEW CHAMPIONSHIP > START GRAND PRIX > CHOOSE SESSION, row CAR_QUAL of MEN_GPW_FP1|MEN_GPW_FP2|MEN_GPW_SP|CAR_QUAL|MEN_GPW_R (the same list the garage shows after a session ends)	tools/qa.mjs championship (the list is in its run log); census/files.tsv:185
+feature	Race session	Quick Race; and World Championship > START NEW CHAMPIONSHIP > START GRAND PRIX > CHOOSE SESSION, row MEN_GPW_R, then the fuel/tyre screen (MEN_CSU_F_NPS) and the grid	tools/qa.mjs championship; census/files.tsv:184
+feature	Time Trial session (timetest assets)	Time Trial	census/files.tsv:187
+feature	Career driver tests	Single Player > Career	up/PROGRESS.md:1055
+feature	Grid start and starting lights	start of a race	up/PROGRESS.md:44
+feature	Weather: Variable	Quick Race > Weather	up/launcher/options.cpp:364;src/runtime/hle_quickrace.cpp:46
+feature	Weather: Sunny	Quick Race > Weather	up/launcher/options.cpp:364
+feature	Weather: Cloudy	Quick Race > Weather	up/launcher/options.cpp:364
+feature	Weather: Light rain	Quick Race > Weather	up/launcher/options.cpp:365
+feature	Weather: Heavy rain	Quick Race > Weather	up/launcher/options.cpp:365
+feature	Sky sets per track (dawn, dawn_para, fair, cloud, rain, storm, ground)	automatic, chosen by the weather	census/files.tsv:196
+feature	Rain rendering (rain post effect, drops on screen)	heavy or light rain	up/PROGRESS.md:531
+feature	Wet grip and aquaplaning	rain	up/launcher/options.cpp:115
+feature	Pit stops (tyres, fuel, scheduled stops)	race, when the strategy or the tyres call for it	up/PROGRESS.md:803;up/launcher/options.cpp:123
+feature	Pit entry and pit lane	drive into the pits	up/PROGRESS.md:224
+feature	Tyre compounds: soft, hard, intermediate, wet	On-track MFD or the pit menu	up/launcher/options.cpp:165
+feature	Fuel use and tyre wear	Quick Race > Fuel use & tyre wear	up/launcher/options.cpp:369
+feature	Penalties	Quick Race > Penalties	up/launcher/options.cpp:375
+feature	Crash damage	Quick Race > Crash damage	up/launcher/options.cpp:371
+feature	Component failure	Quick Race > Component failure	up/launcher/options.cpp:373
+feature	Race distance (10, 20, 30, 50, 75, 100 percent)	Quick Race > Race distance	up/launcher/options.cpp:359;src/runtime/hle_quickrace.cpp:87
+feature	Opponent AI level (easy, medium, hard)	Quick Race > Opponent AI	up/launcher/options.cpp:367
+feature	Driver and team choice (22 drivers, 11 teams)	Quick Race > Driver	src/runtime/hle_quickrace.cpp:31
+feature	Replay (recorded every tick, 7200 ticks = 2 min)	after a session	src/runtime/hle_replay.cpp:4
+feature	Replay playback controls (triangle camera, select TV MODE, start menu)	during a replay	src/runtime/hle_replay.cpp:17
+feature	Pause menu	pause during a session	up/launcher/options.cpp:164
+feature	In-game saves (race weekend, season, career, ghosts)	save prompts inside the modes	up/PROGRESS.md:1090
+feature	Save data list (load, create, delete, overwrite question)	Manage Profiles	up/PROGRESS.md:1073
+feature	Autosave (cellSaveDataAutoSave)	UNKNOWN	src/runtime/hle_savedata.cpp:1
+feature	Time Trial ghosts	recorded in the session (5259 samples = 1:27.65 for a 1:27.316 lap); the save to the profile writes nothing, so none exists to autoload	up/PROGRESS.md:1090;docs/re/timetrial.md;qa-out-tt/tt7 (savedata: save list prefix BCES0000545511171368640G, 0 dirs -> callback 1)
+feature	Track intro movies (19 .bik, one per circuit)	entering a circuit	census/files.tsv:149
+feature	Engine sounds, menu music, intro video	startup and driving	up/PROGRESS.md:21
+feature	Attract video at Press Start	idle at Press Start	up/PROGRESS.md:1339
+feature	Camera cycle (external, external far, TV pod, TV pod offset, cockpit, nose)	during a session	src/runtime/hle_camera.cpp:5
+feature	Language selection (7 languages)	before Press Start	up/launcher/options.cpp:205;up/PROGRESS.md:21
+feature	Controller vibration and steering-wheel FFB	pad or wheel	up/launcher/options.cpp:92
+track	Bahrain (Sakhir)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=bahrain (index 0)	census/files.tsv:177;src/runtime/hle_quickrace.cpp:27
+track	Malaysia (Sepang)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=malaysia (index 1)	census/files.tsv:427;src/runtime/hle_quickrace.cpp:27
+track	Australia (Melbourne)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=melbourne (index 2)	census/files.tsv:455;src/runtime/hle_quickrace.cpp:27
+track	San Marino (Imola)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=sanmarino (index 3)	census/files.tsv:571;src/runtime/hle_quickrace.cpp:27
+track	Europe (Nürburgring)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=nurburgring (index 4)	census/files.tsv:544;src/runtime/hle_quickrace.cpp:27
+track	Spain (Barcelona)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=spain (index 5)	census/files.tsv:652;src/runtime/hle_quickrace.cpp:28
+track	Monaco	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=monaco (index 6)	census/files.tsv:482;src/runtime/hle_quickrace.cpp:28
+track	Great Britain (Silverstone)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=silverstone (index 7)	census/files.tsv:625;src/runtime/hle_quickrace.cpp:28
+track	Canada (Montréal)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=canada (index 8)	census/files.tsv:233;src/runtime/hle_quickrace.cpp:28
+track	USA (Indianapolis)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=indy (index 9)	census/files.tsv:347;src/runtime/hle_quickrace.cpp:28
+track	France (Magny-Cours)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=france (index 10)	census/files.tsv:265;src/runtime/hle_quickrace.cpp:28
+track	Germany (Hockenheim)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=hockenheim (index 11)	census/files.tsv:293;src/runtime/hle_quickrace.cpp:28
+track	Hungary (Budapest)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=hungary (index 12)	census/files.tsv:320;src/runtime/hle_quickrace.cpp:28
+track	Turkey (Istanbul)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=istanbul (index 13)	census/files.tsv:374;src/runtime/hle_quickrace.cpp:28
+track	Italy (Monza)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=monza (index 14)	census/files.tsv:515;src/runtime/hle_quickrace.cpp:29
+track	China (Shanghai)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=shanghai (index 15)	census/files.tsv:598;src/runtime/hle_quickrace.cpp:29
+track	Japan (Suzuka)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=suzuka (index 16)	census/files.tsv:680;src/runtime/hle_quickrace.cpp:29
+track	Brazil (Interlagos)	Single Player > Quick Race > Circuit; F1CE_QR_TRACK=brazil (index 17)	census/files.tsv:206;src/runtime/hle_quickrace.cpp:29
+track	Jerez	Time Trial only, after unlocking the classic cars and Jerez; not in the 18-track Quick Race list (F1CE_QR_TRACK indexes 0-17)	census/files.tsv:402;up/launcher/options.cpp:216;src/runtime/hle_quickrace.cpp:27
+option	Circuit	Launcher > Quick Race > Circuit	up/launcher/options.cpp:335
+option	Driver	Launcher > Quick Race > Driver	up/launcher/options.cpp:345
+option	Race distance	Launcher > Quick Race > Race distance	up/launcher/options.cpp:359
+option	Weather	Launcher > Quick Race > Weather	up/launcher/options.cpp:363
+option	Opponent AI	Launcher > Quick Race > Opponent AI	up/launcher/options.cpp:367
+option	Fuel use & tyre wear	Launcher > Quick Race > Fuel use & tyre wear	up/launcher/options.cpp:369
+option	Crash damage	Launcher > Quick Race > Crash damage	up/launcher/options.cpp:371
+option	Component failure	Launcher > Quick Race > Component failure	up/launcher/options.cpp:373
+option	Penalties	Launcher > Quick Race > Penalties	up/launcher/options.cpp:375
+option	Pad steering response	Launcher > General > Pad steering response	up/launcher/options.cpp:98
+option	Kerb handling	Launcher > General > Kerb handling	up/launcher/options.cpp:103
+option	AI pace	Launcher > General > AI pace	up/launcher/options.cpp:110
+option	AI wet pace	Launcher > General > AI wet pace	up/launcher/options.cpp:115
+option	AI pit strategies	Launcher > General > AI pit strategies	up/launcher/options.cpp:123
+option	Tyre wear	Launcher > General > Tyre wear	up/launcher/options.cpp:128
+option	Soft tyre grip	Launcher > General > Soft tyre grip	up/launcher/options.cpp:137
+option	Penalty system	Launcher > General > Penalty system	up/launcher/options.cpp:143
+option	Mechanical failures	Launcher > General > Mechanical failures	up/launcher/options.cpp:153
+option	On-track MFD	Launcher > General > On-track MFD	up/launcher/options.cpp:160
+option	Discord Rich Presence	Launcher > General > Discord Rich Presence	up/launcher/options.cpp:169
+option	Onboard TV camera	Launcher > General > Onboard TV camera	up/launcher/options.cpp:176
+option	TV pod camera shake	Launcher > General > TV pod camera shake	up/launcher/options.cpp:180
+option	Advanced replay mode	Launcher > General > Advanced replay mode	up/launcher/options.cpp:184
+option	Race environment	Launcher > General > Race environment	up/launcher/options.cpp:194
+option	Time Trial environment	Launcher > General > Time Trial environment	up/launcher/options.cpp:198
+option	Skip intro	Launcher > General > Skip intro	up/launcher/options.cpp:203
+option	Language	Launcher > General > Language	up/launcher/options.cpp:205
+option	Season pack	Launcher > General > Season pack	up/launcher/options.cpp:211
+option	Player helmets	Launcher > General > Player helmets	up/launcher/options.cpp:213
+option	Unlock classic cars and Jerez	Launcher > General > Unlock classic cars and Jerez	up/launcher/options.cpp:216
+option	No log file	Launcher > General > No log file	up/launcher/options.cpp:221
+option	Graphics preset	Launcher > Video > Graphics preset	up/launcher/options.cpp:225
+option	Renderer	Launcher > Video > Renderer	up/launcher/options.cpp:231
+option	Internal resolution	Launcher > Video > Internal resolution	up/launcher/options.cpp:236
+option	Shadow maps	Launcher > Video > Shadow maps	up/launcher/options.cpp:245
+option	Textures	Launcher > Video > Textures	up/launcher/options.cpp:250
+option	Anisotropic filtering	Launcher > Video > Anisotropic filtering	up/launcher/options.cpp:253
+option	Car detail distance	Launcher > Video > Car detail distance	up/launcher/options.cpp:257
+option	Crowd	Launcher > Video > Crowd	up/launcher/options.cpp:263
+option	Full screen	Launcher > Video > Full screen	up/launcher/options.cpp:267
+option	Stretch to fill	Launcher > Video > Stretch to fill	up/launcher/options.cpp:273
+option	Vertical sync	Launcher > Video > Vertical sync	up/launcher/options.cpp:277
+option	60 fps mode cap	Launcher > Video > 60 fps mode cap	up/launcher/options.cpp:286
+option	Show FPS counter	Launcher > Video > Show FPS counter	up/launcher/options.cpp:291
+option	Show fastest lap	Launcher > Video > Show fastest lap	up/launcher/options.cpp:293
+option	MSAA	Launcher > Video > MSAA	up/launcher/options.cpp:297
+option	FXAA	Launcher > Video > FXAA	up/launcher/options.cpp:300
+option	Post-processing	Launcher > Video > Post-processing	up/launcher/options.cpp:302
+option	Motion blur	Launcher > Video > Motion blur	up/launcher/options.cpp:305
+option	Bloom	Launcher > Video > Bloom	up/launcher/options.cpp:307
+option	Light rays	Launcher > Video > Light rays	up/launcher/options.cpp:309
+option	Depth of field	Launcher > Video > Depth of field	up/launcher/options.cpp:311
+option	Heat haze	Launcher > Video > Heat haze	up/launcher/options.cpp:313
+option	Reflections	Launcher > Video > Reflections	up/launcher/options.cpp:316
+option	Reflection updates	Launcher > Video > Reflection updates	up/launcher/options.cpp:320
+option	Reflection resolution	Launcher > Video > Reflection resolution	up/launcher/options.cpp:325
+option	Reflection distance	Launcher > Video > Reflection distance	up/launcher/options.cpp:329
+option	Controller vibration	Launcher > Gamepad > Controller vibration	up/launcher/options.cpp:92
+option	Chase cam look-around	Launcher > Gamepad > Chase cam look-around	up/launcher/options.cpp:95
+option	Room (host / join)	Launcher > Multiplayer > Room (host / join)	up/launcher/options.cpp:380
+option	Your name	Launcher > Multiplayer > Your name	up/launcher/options.cpp:384
+option	Host address	Launcher > Multiplayer > Host address	up/launcher/options.cpp:387
+option	Room port	Launcher > Multiplayer > Room port	up/launcher/options.cpp:390
+option	Room password	Launcher > Multiplayer > Room password	up/launcher/options.cpp:393

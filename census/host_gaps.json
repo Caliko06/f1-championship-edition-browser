@@ -1,0 +1,55 @@
+{
+ "measured_this_session_on": "up/ @ ec02474",
+ "wasm_blockers": {
+  "sse_intrinsics": {
+   "sites": 505,
+   "distinct_ops": "~65 (SSE2 + SSE4.1 blend/round/testz/extract + FMA)",
+   "files": [
+    "runtime/geom_native_job.cpp",
+    "runtime/geom_skin_job.cpp",
+    "runtime/rsx_common.cpp",
+    "runtime/core.cpp",
+    "runtime/hle_gcm.cpp"
+   ]
+  },
+  "threads": {
+   "std_thread_sites": 29,
+   "futex_syscall_sites": 13,
+   "needs": "emscripten pthreads + SharedArrayBuffer + COOP/COEP"
+  },
+  "guest_memory": {
+   "window": "4 GiB + 0x10000 guard (runtime/core.cpp:615)",
+   "committed": "288 MB main + heap (core.cpp:475,623)",
+   "fault_handler": "SIGSEGV/SIGBUS (core.cpp:704) and Windows VEH; neither exists in wasm32"
+  },
+  "syscalls": {
+   "mmap_mprotect": "2/2 sites, POSIX path only (Windows path uses VirtualAlloc)"
+  }
+ },
+ "webgl2_missing": {
+  "glProgramBinary / glGetProgramBinary": [
+   7,
+   4
+  ],
+  "glBufferStorage": 6,
+  "glTexBuffer": 6,
+  "glBindImageTexture": 3,
+  "glDispatchCompute": 3,
+  "glMemoryBarrier": 2,
+  "glVertexAttribBinding / glBindVertexBuffers": [
+   2,
+   3
+  ],
+  "glGetTexImage": 3,
+  "glDrawElementsBaseVertex": 2,
+  "glGetTexLevelParameteriv": 4,
+  "glBeginQuery": 3,
+  "glClearDepth": 3,
+  "note": "compute path (texel swizzle/decompress) already has a CPU fallback: F1CE_TEX_CPU, rsx_gl.cpp:1120"
+ },
+ "perf_risk": {
+  "draws_per_frame_native": "2,538-3,696 (Silverstone)",
+  "source": "up/PROGRESS.md 2026-11-22 and 2026-11-24"
+ },
+ "evidence": "grep counts on up/runtime this session; see docs/BLUEPRINT.md section 4"
+}
