@@ -7,14 +7,45 @@
 // The browser proof (the real build booting through this Worker) is deploy/proof.mjs.
 
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
+import { parseArgs } from "node:util";
+import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from "node:zlib";
+import { createServer } from "node:net";
 import { r2Local } from "./r2_local.mjs";
 import { CHILL_TRACKS, PracticeCore } from "./practice.mjs";
+import { F_HELLO, F_PRESENCE, F_READY, PRESENCE_LOBBY, PRESENCE_RACING, ROOM_MAGIC, ROOM_VERSION, RoomCore, frame } from "./room.mjs";
 import { durableNamespace, installWorkerdShims } from "./ws_local.mjs";
 import worker, { PracticeObject, RoomObject } from "./worker.mjs";
+
+const suiteStart = performance.now();
+const realDateNow = Date.now.bind(Date);
+const { values: cli } = parseArgs({
+  options: {
+    quiet: { type: "boolean", short: "q", default: false },
+    filter: { type: "string" },
+  },
+  allowPositionals: true,
+});
+const quiet = cli.quiet;
+const filterRe = cli.filter ? new RegExp(cli.filter, "i") : null;
+
+const logStore = new AsyncLocalStorage();
+const realLog = console.log.bind(console);
+const realError = console.error.bind(console);
+const realWarn = console.warn.bind(console);
+if (quiet) {
+  const capture = (kind, orig) => (...args) => {
+    const buf = logStore.getStore();
+    if (buf) buf.push([kind, args]);
+    else orig(...args);
+  };
+  console.log = capture("log", realLog);
+  console.error = capture("error", realError);
+  console.warn = capture("warn", realWarn);
+}
 
 const MiB = 1 << 20;
 const root = await mkdtemp(join(tmpdir(), "fce-worker-"));
@@ -42,11 +73,14 @@ const data = bytes(3 * MiB + 5, 0x89abcdef);
 const empty = new Uint8Array(0);
 for (const [name, body] of Object.entries(shell)) await writeFile(join(site, name), body);
 await writeFile(join(site, "f1ce.wasm"), wasm);
-const wasmBr = brotliCompressSync(wasm);
+await writeFile(join(site, "og.jpg"), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+await writeFile(join(site, "site.webmanifest"), "{}");
+const fastBr = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 1 } };
+const wasmBr = brotliCompressSync(wasm, fastBr);
 await writeFile(join(site, "f1ce.wasm.br"), wasmBr);
 const seed = bytes(385 * 1024, 0x5eed);
 await writeFile(join(site, "shader_seed.bin"), seed);
-await writeFile(join(site, "shader_seed.bin.br"), brotliCompressSync(seed));
+await writeFile(join(site, "shader_seed.bin.br"), brotliCompressSync(seed, fastBr));
 await writeFile(join(site, "data_manifest.json"), JSON.stringify({ files: { "PARAM.SFO": 976, "USRDIR/x.bin": data.length } }));
 await writeFile(join(disc, "PARAM.SFO"), Buffer.alloc(976, 0x5a));
 await writeFile(join(disc, "USRDIR/x.bin"), data);
@@ -63,13 +97,57 @@ const bodyOf = async (res) => new Uint8Array(await res.arrayBuffer());
 let passed = 0;
 const failures = [];
 async function check(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log(`PASS ${name}`);
-  } catch (error) {
-    failures.push(name);
-    console.log(`FAIL ${name}: ${error.message}`);
+  if (filterRe && !filterRe.test(name)) return;
+  const buf = quiet ? [] : null;
+  const run = async () => {
+    try {
+      await fn();
+      passed++;
+      if (!quiet) console.log(`PASS ${name}`);
+    } catch (error) {
+      failures.push(name);
+      if (buf?.length) {
+        for (const [kind, args] of buf) (kind === "error" ? realError : kind === "warn" ? realWarn : realLog)(...args);
+      }
+      realLog(`FAIL ${name}: ${error.message}`);
+    }
+  };
+  return buf ? logStore.run(buf, run) : run();
+}
+
+function fakeClock(startMs = 1_000_000) {
+  let nowMs = startMs, nextId = 1;
+  const timers = new Map();
+  const advance = (ms) => {
+    const target = nowMs + ms;
+    for (;;) {
+      let pick = null;
+      for (const [id, t] of timers) {
+        if (t.at <= target && (!pick || t.at < pick.at)) pick = { id, ...t };
+      }
+      if (!pick) break;
+      timers.delete(pick.id);
+      nowMs = pick.at;
+      pick.fn();
+    }
+    nowMs = target;
+  };
+  return {
+    now: () => nowMs,
+    setTimer: (fn, ms) => { const id = nextId++; timers.set(id, { fn, at: nowMs + ms }); return id; },
+    clearTimer: (id) => { timers.delete(id); },
+    timers,
+    advance,
+  };
+}
+
+async function waitUntil(pred, timeoutMs = 2000, stepMs = 5) {
+  const end = performance.now() + timeoutMs;
+  for (;;) {
+    const val = await pred();
+    if (val) return val;
+    if (performance.now() >= end) return val;
+    await new Promise((r) => setTimeout(r, stepMs));
   }
 }
 
@@ -84,6 +162,16 @@ await check("GET / serves the shell with COOP/COEP", async () => {
   assert.equal(Buffer.from(await bodyOf(res)).toString(), shell["index.html"].toString());
 });
 
+await check("public files (og.jpg, manifest) are cross-origin readable, typed and cached; the shell stays same-origin", async () => {
+  for (const [path, type] of [["/og.jpg", "image/jpeg"], ["/site.webmanifest", "application/manifest+json"]]) {
+    const res = await call(path);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), type);
+    assert.equal(res.headers.get("cross-origin-resource-policy"), "cross-origin");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=3600");
+    await bodyOf(res);
+  }
+});
 await check("GET /f1ce.wasm is application/wasm with the exact length", async () => {
   const res = await call("/f1ce.wasm");
   assert.equal(res.status, 200);
@@ -240,6 +328,42 @@ await check("telemetry POST is accepted and dropped", async () => {
   assert.equal((await bodyOf(res)).length, 0);
 });
 
+await check("feedback: stored clean under feedback/, bad input 400, limits 429, inbox escapes it", async () => {
+  const puts = [];
+  const e = { ...env, TELEMETRY: { put: async (k, v) => puts.push([k, v]) } };
+  const msg = { format: "fce-feedback-1", build: "abc", sid: "s1", t: 1, text: "hola", where: "race", state: "run", ua: "UA" };
+  let ip = 0;
+  const post = (patch, en = e, from = `10.0.0.${++ip}`) => worker.fetch(new Request(base + "/crash", { method: "POST",
+    headers: { "cf-connecting-ip": from }, body: JSON.stringify({ ...msg, ...patch }) }), en);
+  assert.equal((await post({ extra: "x", email: "a@b", text: "  a\u0000b\nc\u202e " })).status, 204);
+  const [key, value] = puts[0];
+  assert.match(key, /^feedback\/\d{4}-\d\d-\d\d\/\d{6}-[0-9a-f]{8}\.json$/);
+  const kept = JSON.parse(value);
+  assert.equal(kept.text, "ab c");
+  assert.deepEqual(Object.keys(kept).sort(), ["build", "country", "format", "sid", "state", "t", "text", "ua", "where"]);
+  assert.ok(!value.includes("10.0.0."), "no address stored");
+  assert.equal((await post({ text: "x".repeat(600) })).status, 204);
+  for (const bad of [{ text: "x".repeat(601) }, { text: "" }, { text: " \n\u0001 " }, { text: 7 }, { text: undefined },
+    { where: "moon" }, { sid: {} }, { t: "now" }]) {
+    assert.equal((await post(bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal(puts.length, 2, "nothing bad was stored");
+  for (let i = 0; i < 5; i++) assert.equal((await post({}, e, "10.9.9.9")).status, 204);
+  assert.equal((await post({}, e, "10.9.9.9")).status, 429, "sixth message in a minute");
+  assert.equal((await post({}, { ...e, BEACON_LIMIT: { limit: async () => ({ success: false }) } })).status, 429);
+  const keys = [], spy = { ...e, BEACON_LIMIT: { limit: async ({ key: k }) => { keys.push(k); return { success: true }; } } };
+  assert.equal((await post({}, spy, "10.8.8.8")).status, 204);
+  assert.equal((await post({ format: "fce-crash-1" }, spy, "10.8.8.8")).status, 204);
+  assert.deepEqual(keys, ["fb:10.8.8.8", "10.8.8.8"], "feedback never spends the crash allowance");
+  const { render } = await import("../tools/feedback_inbox.mjs");
+  const box = join(root, "inbox"), day = join(box, "feedback", "2026-01-01");
+  await mkdir(day, { recursive: true });
+  await writeFile(join(day, "000000-aaaaaaaa.json"), JSON.stringify({ ...msg, text: "<script>alert(1)</script> see https://evil.example/x and evil.com" }));
+  const html = render(box);
+  assert.ok(html.includes("&#60;script&#62;"), "markup is shown as text");
+  assert.ok(!/<script|evil\.|href=|https:/i.test(html), "no script, no links");
+});
+
 await check("beacons: valid ones stored under the day, bad ones refused", async () => {
   const put = [];
   const e = { ...env, TELEMETRY: { put: async (k, v) => put.push([k, JSON.parse(v)]) } };
@@ -299,45 +423,63 @@ const PACKET = (dst, kind, extra = []) => {   // body: u32 src (ignored by the r
   const b = new Uint8Array(13 + extra.length), v = new DataView(b.buffer);
   v.setUint32(4, dst, true); b[8] = kind; b.set([0xaa, 0xbb, 0xcc, 0xdd], 9); b.set(extra, 13); return b;
 };
+const freePort = () => new Promise((ok, fail) => {
+  const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(port)); });
+  s.on("error", fail);
+});
 async function transcript(port) {
-  const log = [], wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const log = [], waiters = [];
+  const notify = () => { for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].pred()) waiters.splice(i, 1)[0].resolve(); };
+  const until = (pred, ms = 3000) => pred() ? Promise.resolve() : new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`transcript ${port} timeout`)), ms);
+    t.unref?.();
+    waiters.push({ pred, resolve: () => { clearTimeout(t); resolve(); } });
+  });
+  const count = (who) => log.filter((l) => l.startsWith(who + " ")).length;
   const open = (name) => new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/room`);
     ws.binaryType = "arraybuffer";
-    ws.onmessage = (e) => log.push(`${name} ${Buffer.from(e.data).toString("hex")}`);
-    ws.onclose = () => log.push(`${name} closed`);
+    ws.onmessage = (e) => { log.push(`${name} ${Buffer.from(e.data).toString("hex")}`); notify(); };
+    ws.onclose = () => { log.push(`${name} closed`); notify(); };
     ws.onopen = () => resolve(ws);
     ws.onerror = reject;
   });
-  const a = await open("a"); a.send(FRAME(1, HELLO("alice"))); await wait(150);
-  const b = await open("b"); b.send(FRAME(1, HELLO("bob"))); await wait(150);
-  a.send(FRAME(5, PACKET(0xffffffff, 1, [1, 2, 3]))); await wait(100);    // broadcast
-  b.send(FRAME(5, PACKET(0x0a0d2501, 1, [4]))); await wait(100);           // unicast to alice
-  a.send(FRAME(5, PACKET(0x0a0d2563, 2))); await wait(100);                // SYN to nobody: refused
-  const c = await open("c"); c.send(FRAME(1, HELLO("carol", 2))); await wait(150);   // wrong version
-  b.close(); await wait(200);
-  a.close(); await wait(100);
+  const a = await open("a"); a.send(FRAME(1, HELLO("alice"))); await until(() => count("a") >= 2);
+  const b = await open("b"); b.send(FRAME(1, HELLO("bob"))); await until(() => count("a") >= 3 && count("b") >= 2);
+  a.send(FRAME(5, PACKET(0xffffffff, 1, [1, 2, 3]))); await until(() => count("b") >= 3);    // broadcast
+  b.send(FRAME(5, PACKET(0x0a0d2501, 1, [4]))); await until(() => count("a") >= 4);           // unicast to alice
+  a.send(FRAME(5, PACKET(0x0a0d2563, 2))); await until(() => count("a") >= 5);                // SYN to nobody: refused
+  const c = await open("c"); c.send(FRAME(1, HELLO("carol", 2))); await until(() => count("c") >= 2);   // wrong version
+  b.close(); await until(() => count("a") >= 6 && count("b") >= 4);
+  a.close(); await until(() => count("a") >= 7);
   return log;
 }
 async function serverOn(cmd, args, ready, extraEnv = {}) {
   const child = spawn(cmd, args, { cwd: repo, env: { ...process.env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
   await new Promise((resolve, reject) => {
-    child.stdout.on("data", (d) => { if (String(d).includes(ready)) resolve(); });
-    child.on("exit", (code) => reject(new Error(`${cmd} exited ${code}`)));
-    setTimeout(() => reject(new Error(`${cmd} not ready`)), 8000);
+    const done = (fn, arg) => { clearTimeout(timer); fn(arg); };
+    const timer = setTimeout(() => done(reject, new Error(`${cmd} not ready`)), 8000);
+    timer.unref?.();
+    child.stdout.on("data", (d) => { if (String(d).includes(ready)) done(resolve); });
+    child.on("exit", (code) => done(reject, new Error(`${cmd} exited ${code}`)));
   });
   return child;
 }
-await check("the Worker's room relays exactly like web/serve.py /room", async () => {
-  const ref = await serverOn("python3", ["web/serve.py", site, "18731"], "serving");
-  const dev = await serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", "18732", "--quiet"], "[dev]");
+const parallelChecks = [];
+parallelChecks.push(check("the Worker's room relays exactly like web/serve.py /room", async () => {
+  const [pRef, pDev] = await Promise.all([freePort(), freePort()]);
+  const [ref, dev] = await Promise.all([
+    serverOn("python3", ["web/serve.py", site, String(pRef)], "serving"),
+    serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", String(pDev), "--quiet"], "[dev]"),
+  ]);
   try {
     const byMember = (log) => Object.fromEntries(["a", "b", "c"].map((m) => [m, log.filter((l) => l.startsWith(m + " "))]));
-    const want = byMember(await transcript(18731)), got = byMember(await transcript(18732));
+    const [rawWant, rawGot] = await Promise.all([transcript(pRef), transcript(pDev)]);
+    const want = byMember(rawWant), got = byMember(rawGot);
     assert.ok(want.a.length >= 6 && want.b.length >= 3 && want.c.length === 2, `reference transcript too short`);
     assert.deepEqual(got, want);
   } finally { ref.kill(); dev.kill(); }
-});
+}));
 
 await check("http is a 308 to https, before any asset or gate is served", async () => {
   const r = await worker.fetch(new Request("http://fce.test/PS3_GAME/PARAM.SFO", { headers: { Range: "bytes=0-9" } }), env);
@@ -391,7 +533,7 @@ await check("multi-room validation: invalid ids 400, valid /room/:id 426, /room/
   assert.deepEqual(await info.json(), { online: 0, track: "bahrain", members: [] });
   const rooms = await call("/rooms");
   assert.equal(rooms.status, 200);
-  assert.deepEqual(await rooms.json(), { active: null, rooms: [] });
+  assert.deepEqual(await rooms.json(), { active: null, rooms: [], players: 0 });
 });
 
 // Upgrade request over a raw HTTP client (fetch refuses the Upgrade header): the status a refused socket gets, and
@@ -415,49 +557,63 @@ function upgradeReply(port, path) {
   });
 }
 
-await check("single lobby on /room/:id: a second room is refused 409 while the first is live, then opens and updates /rooms and /info", async () => {
-  const dev = await serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", "18733", "--quiet"], "[dev]");
+parallelChecks.push(check("single lobby on /room/:id: a second room is refused 409 while the first is live, then opens and updates /rooms and /info", async () => {
+  const port = await freePort();
+  const dev = await serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", String(port), "--quiet"], "[dev]");
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const openRoom = (path, name) => new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:18733${path}`);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
     ws.binaryType = "arraybuffer";
     ws.onopen = () => { ws.send(FRAME(1, HELLO(name))); resolve(ws); };
     ws.onerror = reject;
   });
   try {
     const a = await openRoom("/room", "alice");
-    await wait(150);
-    const lobbyInfo = await (await fetch("http://127.0.0.1:18733/room/info")).json();
+    const live = await waitUntil(async () => {
+      const r = await (await fetch(`http://127.0.0.1:${port}/rooms`)).json();
+      return r.active?.id === "lobby" ? r : null;
+    });
+    const lobbyInfo = await (await fetch(`http://127.0.0.1:${port}/room/info`)).json();
     assert.equal(lobbyInfo.online, 1);
     assert.deepEqual(lobbyInfo.members.map((m) => m.name), ["alice"]);
-    const live = await (await fetch("http://127.0.0.1:18733/rooms")).json();
     assert.equal(live.active?.id, "lobby");
     assert.deepEqual(live.rooms, [{ id: "lobby", online: 1, phase: "lobby", inRace: false, hostReady: true, joinable: true }]);
 
-    const refused = await upgradeReply(18733, "/room/monaco");
+    const refused = await upgradeReply(port, "/room/monaco");
     assert.equal(refused.status, 409);
-    assert.equal((await (await fetch("http://127.0.0.1:18733/room/monaco/info")).json()).online, 0);
+    assert.equal((await (await fetch(`http://127.0.0.1:${port}/room/monaco/info`)).json()).online, 0);
 
     a.close();
-    await wait(100);
-    assert.deepEqual(await (await fetch("http://127.0.0.1:18733/rooms")).json(), { active: null, rooms: [] });
+    const afterA = await waitUntil(async () => {
+      const r = await (await fetch(`http://127.0.0.1:${port}/rooms`)).json();
+      return r.active === null ? r : null;
+    });
+    assert.deepEqual(afterA, { active: null, rooms: [], players: 0 });
 
     const b = await openRoom("/room/monaco", "bob");
     const c = await openRoom("/room/monaco", "carol");
-    await wait(150);
-    const monacoInfo = await (await fetch("http://127.0.0.1:18733/room/monaco/info")).json();
+    const monacoInfo = await waitUntil(async () => {
+      const r = await (await fetch(`http://127.0.0.1:${port}/room/monaco/info`)).json();
+      return r.online === 2 ? r : null;
+    });
     assert.equal(monacoInfo.online, 2);
     assert.deepEqual(monacoInfo.members.map((m) => m.name), ["bob", "carol"]);
-    const active = await (await fetch("http://127.0.0.1:18733/rooms")).json();
+    const active = await waitUntil(async () => {
+      const r = await (await fetch(`http://127.0.0.1:${port}/rooms`)).json();
+      return r.active?.online === 2 ? r : null;
+    });
     assert.equal(active.active?.id, "monaco");
     assert.equal(active.active?.pending, false);
     assert.deepEqual(active.rooms, [{ id: "monaco", online: 2, phase: "lobby", inRace: false, hostReady: true, joinable: true }]);
 
     b.close(); c.close();
-    await wait(100);
-    assert.deepEqual(await (await fetch("http://127.0.0.1:18733/rooms")).json(), { active: null, rooms: [] });
+    const afterBC = await waitUntil(async () => {
+      const r = await (await fetch(`http://127.0.0.1:${port}/rooms`)).json();
+      return r.active === null ? r : null;
+    });
+    assert.deepEqual(afterBC, { active: null, rooms: [], players: 0 });
   } finally { dev.kill(); }
-});
+}));
 
 await check("PracticeCore: join, peer pose relay, token-bucket cap, 8-track rotation, and idle timer stop", async () => {
   let nowMs = 1_000_000;
@@ -523,7 +679,7 @@ await check("PracticeCore: join, peer pose relay, token-bucket cap, 8-track rota
   assert.deepEqual(core.info(), { online: 0, track: "bahrain", endsAt: null, players: [] });
 });
 
-await check("/practice & /practice/info over WebSocket: 426, headers, pose relay, automatic track rotation", async () => {
+parallelChecks.push(check("/practice & /practice/info over WebSocket: 426, headers, pose relay, automatic track rotation", async () => {
   assert.equal((await call("/practice")).status, 426);
   const info0 = await call("/practice/info");
   assert.equal(info0.status, 200);
@@ -536,21 +692,24 @@ await check("/practice & /practice/info over WebSocket: 426, headers, pose relay
   assert.equal(hijacked.status, 200);
   assert.deepEqual(await hijacked.json(), { online: 0, track: "bahrain", endsAt: null, players: [] });
 
-  const dev = await serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", "18734", "--quiet"], "[dev]",
-    { F1CE_PRACTICE_ROTATION_MS: "120" });
+  // Event-driven waits finish the bahrain checks in ~5 ms, so 200 ms gives ~40x headroom even under parallel load.
+  const ROTATION_MS = 200;
+  const port = await freePort();
+  const dev = await serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", String(port), "--quiet"], "[dev]",
+    { F1CE_PRACTICE_ROTATION_MS: String(ROTATION_MS) });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const openPractice = (query) => new Promise((resolve, reject) => {
     const msgs = [];
-    const ws = new WebSocket(`ws://127.0.0.1:18734/practice${query}`);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/practice${query}`);
     ws.onmessage = (e) => msgs.push(JSON.parse(String(e.data)));
     ws.onopen = () => resolve({ ws, msgs });
     ws.onerror = reject;
   });
   try {
     const p1 = await openPractice("?name=Alice");
-    await wait(30);
+    await waitUntil(() => p1.msgs.length >= 1);
     const p2 = await openPractice("?name=Bob");
-    await wait(30);
+    await waitUntil(() => p2.msgs.length >= 1);
 
     assert.equal(p1.msgs[0].type, "session");
     assert.equal(p1.msgs[0].track, "bahrain");
@@ -558,7 +717,7 @@ await check("/practice & /practice/info over WebSocket: 426, headers, pose relay
     assert.equal(p2.msgs[0].players.length, 2);
 
     p1.ws.send(JSON.stringify({ type: "pose", x: 12.5, y: 0.5, z: -40, yaw: 1.2, speed: 245, lap: 3, name: "AliceR" }));
-    await wait(30);
+    await waitUntil(() => p2.msgs.some((m) => m.type === "pose"));
 
     const posesOnP2 = p2.msgs.filter((m) => m.type === "pose");
     assert.equal(posesOnP2.length, 1);
@@ -566,32 +725,34 @@ await check("/practice & /practice/info over WebSocket: 426, headers, pose relay
     assert.equal(posesOnP2[0].name, "AliceR");
     assert.equal(p1.msgs.filter((m) => m.type === "pose").length, 0);
 
-    const infoLive = await (await fetch("http://127.0.0.1:18734/practice/info")).json();
+    const infoLive = await (await fetch(`http://127.0.0.1:${port}/practice/info`)).json();
     assert.equal(infoLive.online, 2);
     assert.equal(infoLive.track, "bahrain");
-    assert.ok(infoLive.endsAt > Date.now() - 1000);
+    assert.ok(infoLive.endsAt > realDateNow() - 1000);
     assert.deepEqual(infoLive.players.map((p) => ({ name: p.name, lap: p.lap })), [
       { name: "AliceR", lap: 3 },
       { name: "Bob", lap: 0 },
     ]);
 
-    await wait(140);
-    const rotP1 = p1.msgs.filter((m) => m.type === "session" && m.trackIndex === 1);
-    const rotP2 = p2.msgs.filter((m) => m.type === "session" && m.trackIndex === 1);
+    const rotated = (c) => c.msgs.filter((m) => m.type === "session" && m.trackIndex === 1);
+    for (const end = performance.now() + ROTATION_MS + 5000; performance.now() < end && !(rotated(p1).length && rotated(p2).length);) await wait(10);
+    const rotP1 = rotated(p1), rotP2 = rotated(p2);
     assert.ok(rotP1.length >= 1 && rotP2.length >= 1, "expected track rotation session message");
     assert.equal(rotP1[0].track, "silverstone");
 
     p1.ws.close(); p2.ws.close();
-    await wait(50);
-    const infoEnd = await (await fetch("http://127.0.0.1:18734/practice/info")).json();
+    const infoEnd = await waitUntil(async () => {
+      const r = await (await fetch(`http://127.0.0.1:${port}/practice/info`)).json();
+      return r.online === 0 ? r : null;
+    });
     assert.equal(infoEnd.online, 0);
     assert.equal(infoEnd.endsAt, null);
     assert.deepEqual(infoEnd.players, []);
   } finally { dev.kill(); }
-});
+}));
 
-function freshEnv() {
-  const e = { BUCKET: env.BUCKET };
+function freshEnv(extra = {}) {
+  const e = { BUCKET: env.BUCKET, ...extra };
   e.ROOM = durableNamespace(RoomObject, e);
   e.PRACTICE = durableNamespace(PracticeObject, e);
   return e;
@@ -791,7 +952,7 @@ await check("send() failure evicts dead socket from RoomCore & PracticeCore, ded
   assert.ok(roomClosed >= 1);
   await roomObj.regChain;
   assert.equal(roomObj.core.members.length, 0);
-  assert.deepEqual(await (await worker.fetch(new Request(base + "/rooms"), e)).json(), { active: null, rooms: [] });
+  assert.deepEqual(await (await worker.fetch(new Request(base + "/rooms"), e)).json(), { active: null, rooms: [], players: 0 });
 
   // 2. PracticeObject / PracticeCore dead socket eviction + error/close deduplication
   const pracRes = await worker.fetch(new Request(base + "/practice/silverstone?name=Bob", { headers: { upgrade: "websocket" } }), e);
@@ -816,7 +977,7 @@ await check("send() failure evicts dead socket from RoomCore & PracticeCore, ded
   await pracObj.regChain;
   assert.equal(pracObj.core.players.size, 0);
   assert.equal(pracObj.core.timer, null);
-  assert.deepEqual(await (await worker.fetch(new Request(base + "/rooms"), e)).json(), { active: null, rooms: [] });
+  assert.deepEqual(await (await worker.fetch(new Request(base + "/rooms"), e)).json(), { active: null, rooms: [], players: 0 });
 });
 
 await check("single-lobby server lock enforcement: second lobby rejected with 409 while first has a real player, unlocks when empty", async () => {
@@ -853,7 +1014,7 @@ await check("single-lobby server lock enforcement: second lobby rejected with 40
 
   lobbyA.emit("close", {});
   await e.ROOM.get("gp-bahrain").regChain;
-  assert.deepEqual(await rooms(), { active: null, rooms: [] });
+  assert.deepEqual(await rooms(), { active: null, rooms: [], players: 0 });
 
   const opened = await tryPrac("monaco", "bob");
   assert.equal(opened.status, 101);
@@ -867,7 +1028,7 @@ await check("single-lobby server lock enforcement: second lobby rejected with 40
 
   lobbyB.emit("close", {});
   await e.PRACTICE.get("fp:monaco").regChain;
-  assert.deepEqual(await rooms(), { active: null, rooms: [] });
+  assert.deepEqual(await rooms(), { active: null, rooms: [], players: 0 });
 });
 
 await check("/rooms/stream: 403 behind the key, 426 without Upgrade, 405 on POST; release is POST only", async () => {
@@ -916,7 +1077,7 @@ await check("unrelated /__registry never wipes a claim; a pre-HELLO disconnect f
   assert.equal((await worker.fetch(new Request(base + "/practice/suzuka", { headers: { upgrade: "websocket" } }), e)).status, 409);
   ws.webSocket.server.emit("close", {});
   await e.ROOM.get("gp-imola").regChain;
-  assert.deepEqual(await rooms(), { active: null, rooms: [] });
+  assert.deepEqual(await rooms(), { active: null, rooms: [], players: 0 });
   assert.equal(reg.claim, null);
 });
 
@@ -931,10 +1092,10 @@ async function streamScenario(port) {
     c.ws.onopen = () => resolve(c);
     c.ws.onerror = reject;
     c.until = (pred, what, ms = 2000) => new Promise((res, rej) => {
-      const t0 = Date.now();
+      const t0 = performance.now();
       const tick = () => {
-        while (c.at < c.msgs.length) { const m = c.msgs[c.at++]; if (pred(m)) return res({ m, ms: Date.now() - t0 }); }
-        if (Date.now() - t0 > ms) return rej(new Error(`stream ${port}: no ${what} in ${ms} ms, last ${JSON.stringify(c.msgs.at(-1))}`));
+        while (c.at < c.msgs.length) { const m = c.msgs[c.at++]; if (pred(m)) return res({ m, ms: Math.round(performance.now() - t0) }); }
+        if (performance.now() - t0 > ms) return rej(new Error(`stream ${port}: no ${what} in ${ms} ms, last ${JSON.stringify(c.msgs.at(-1))}`));
         setTimeout(tick, 5);
       };
       tick();
@@ -957,8 +1118,12 @@ async function streamScenario(port) {
   const unlocked = (m) => m.type === "rooms" && m.locked === false && m.active === null;
 
   const s1 = await listen(), s2 = await listen();
-  const [first] = await both(unlocked, "initial unlocked snapshot");
-  assert.deepEqual({ ...first, seq: 0, ts: 0 }, { type: "rooms", seq: 0, ts: 0, locked: false, active: null, rooms: [] });
+  const [first, firstB] = await both(unlocked, "initial unlocked snapshot");
+  // The hello already counts the socket itself (and s1 for s2); the coalesced push then tells both "2" within PRESENCE_MS.
+  assert.deepEqual({ ...first, seq: 0, ts: 0 }, { type: "rooms", seq: 0, ts: 0, locked: false, active: null, rooms: [], players: 1 });
+  assert.equal(firstB.players, 2);
+  await Promise.all([s1, s2].map((c) => c.until((m) => m.players === 2 && m.seq > first.seq, "players 2 push", 2500)));
+  assert.equal((await rooms()).players, 2);
   s1.ws.send(JSON.stringify({ type: "ping" }));
   await s1.until((m) => m.type === "pong", "pong");
 
@@ -1005,31 +1170,38 @@ async function streamScenario(port) {
   assert.equal((await rooms()).active?.online, 2);
   alice.close(); bob.close();
   await both(unlocked, "unlock after both leave");
-  assert.deepEqual(await rooms(), { active: null, rooms: [] });
-  s1.ws.close(); s2.ws.close();
-  await wait(30);
+  assert.deepEqual(await rooms(), { active: null, rooms: [], players: 2 });
+  s1.ws.close();
+  await s2.until((m) => m.players === 1, "players 1 push after a listener leaves", 2500);
+  assert.equal((await rooms()).players, 1);
+  s2.ws.close();
+  await wait(15);
 }
 
-await check("/rooms/stream real time over deploy/dev_server.mjs: claim, refuse, renew, release, live players, empty", async () => {
-  const dev = await serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", "18736", "--quiet"], "[dev]");
-  try { await streamScenario(18736); } finally { dev.kill(); }
-});
+parallelChecks.push(check("/rooms/stream real time over deploy/dev_server.mjs: claim, refuse, renew, release, live players, empty", async () => {
+  const port = await freePort();
+  const dev = await serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", String(port), "--quiet"], "[dev]",
+    { F1CE_PRESENCE_MS: "35" });
+  try { await streamScenario(port); } finally { dev.kill(); }
+}));
 
-await check("/rooms/stream real time over web/serve.py: same story, 409 JSON body, 426 without Upgrade", async () => {
-  const ref = await serverOn("python3", ["web/serve.py", site, "18737"], "serving");
+parallelChecks.push(check("/rooms/stream real time over web/serve.py: same story, 409 JSON body, 426 without Upgrade", async () => {
+  const port = await freePort();
+  const ref = await serverOn("python3", ["web/serve.py", site, String(port)], "serving", { F1CE_PRESENCE_MS: "35" });
   try {
-    const r426 = await fetch("http://127.0.0.1:18737/rooms/stream");
+    const r426 = await fetch(`http://127.0.0.1:${port}/rooms/stream`);
     assert.equal(r426.status, 426);
     assert.equal(r426.headers.get("upgrade"), "websocket");
-    await streamScenario(18737);
+    await streamScenario(port);
   } finally { ref.kill(); }
-});
+}));
 
-await check("web/serve.py: atomic /rooms/claim and truncated WebSocket frame handling", async () => {
-  const ref = await serverOn("python3", ["web/serve.py", site, "18735"], "serving");
+parallelChecks.push(check("web/serve.py: atomic /rooms/claim and truncated WebSocket frame handling", async () => {
+  const port = await freePort();
+  const ref = await serverOn("python3", ["web/serve.py", site, String(port)], "serving");
   const net = await import("node:net");
   try {
-    const claim = (body) => fetch("http://127.0.0.1:18735/rooms/claim", {
+    const claim = (body) => fetch(`http://127.0.0.1:${port}/rooms/claim`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
@@ -1047,17 +1219,17 @@ await check("web/serve.py: atomic /rooms/claim and truncated WebSocket frame han
     assert.equal(loser.id, winner.id);
     assert.equal(loser.track, winner.track);
 
-    const bare = await fetch("http://127.0.0.1:18735/rooms/claim", { method: "DELETE" });
+    const bare = await fetch(`http://127.0.0.1:${port}/rooms/claim`, { method: "DELETE" });
     assert.equal((await bare.json()).active?.id, winner.id, "bare DELETE keeps a token claim");
     const token = j1.claimed ? j1.token : j2.token;
-    const del = await fetch("http://127.0.0.1:18735/rooms/claim", { method: "DELETE", body: JSON.stringify({ token }) });
+    const del = await fetch(`http://127.0.0.1:${port}/rooms/claim`, { method: "DELETE", body: JSON.stringify({ token }) });
     assert.equal((await del.json()).active, null);
 
     // Truncated 16-bit extended length WS frame must exit cleanly without poisoning /rooms
     await new Promise((resolve, reject) => {
-      const sock = net.createConnection({ host: "127.0.0.1", port: 18735 }, () => {
+      const sock = net.createConnection({ host: "127.0.0.1", port }, () => {
         sock.write(
-          "GET /room HTTP/1.1\r\nHost: 127.0.0.1:18735\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+          `GET /room HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
           "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
       });
@@ -1069,12 +1241,12 @@ await check("web/serve.py: atomic /rooms/claim and truncated WebSocket frame han
       sock.on("error", reject);
     });
 
-    const roomsAfter = await (await fetch("http://127.0.0.1:18735/rooms")).json();
+    const roomsAfter = await (await fetch(`http://127.0.0.1:${port}/rooms`)).json();
     assert.equal(roomsAfter.active, null);
   } finally {
     ref.kill();
   }
-});
+}));
 
 await check("HEAD and conditional 304 skip R2 body stream via head(), and f1ce.js allows short worker cache", async () => {
   await writeFile(join(site, "f1ce.js"), "// js\n");
@@ -1155,6 +1327,38 @@ await check("shell objects live at fixed URLs, so they always revalidate and are
   }
 });
 
+await check("f1ce*.wasm?v=<hex stamp> is immutable (V8 code cache) with br + COOP/COEP; bare, dirty and non-wasm stay no-cache", async () => {
+  const IMM = "public, max-age=31536000, immutable";
+  const br = { "accept-encoding": "gzip, deflate, br, zstd" };
+  const res = await call("/f1ce.wasm?v=0123456789ab", { headers: br });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), IMM);
+  assert.equal(res.headers.get("content-encoding"), "br");
+  assert.equal(res.headers.get("content-type"), "application/wasm");
+  assert.equal(res.headers.get("cross-origin-opener-policy"), "same-origin");
+  assert.equal(res.headers.get("cross-origin-embedder-policy"), "require-corp");
+  assert.deepEqual(new Uint8Array(brotliDecompressSync(await bodyOf(res))), wasm);
+  const again = await call("/f1ce.wasm?v=0123456789ab", { headers: { ...br, "if-none-match": res.headers.get("etag") } });
+  assert.equal(again.status, 304);
+  assert.equal(again.headers.get("cache-control"), IMM);
+  const plain = await call("/f1ce.wasm?v=0123456789ab");
+  assert.equal(plain.headers.get("cache-control"), IMM);
+  assert.equal(plain.headers.get("content-encoding"), null);
+  assert.equal((await bodyOf(plain)).length, wasm.length);
+  const part = await call("/f1ce.wasm?v=0123456789ab", { headers: { range: "bytes=0-99" } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get("cache-control"), IMM);
+  await bodyOf(part);
+  const head = await call("/f1ce.wasm?v=0123456789ab", { method: "HEAD" });
+  assert.equal(head.headers.get("cache-control"), IMM);
+  for (const path of ["/f1ce.wasm", "/f1ce.wasm?v=0123456789ab%2Bdirty", "/f1ce.wasm?v=abc", "/f1ce.wasm?v=zz23456789ab",
+    "/f1ce.js?v=0123456789ab", "/shader_seed.bin?v=0123456789ab"]) {
+    const r = await call(path, { headers: br });
+    assert.equal(r.headers.get("cache-control"), "no-cache", path);
+    await bodyOf(r);
+  }
+});
+
 await check("zero-length object rejects suffix range with 416 bytes */0 (never 206 bytes 0--1/0 or 503)", async () => {
   await writeFile(join(site, "zero-suffix.bin"), Buffer.alloc(0));
   const res = await call("/zero-suffix.bin", { headers: { range: "bytes=-5" } });
@@ -1201,13 +1405,14 @@ await check("renew:true on expired or missing claim never mints a fresh claim; p
   assert.equal((await rooms()).active?.pending, true);
 });
 
-await check("ws_local preserves text opcode across fragmented WebSocket continuation frames", async () => {
-  const dev = await serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", "18738", "--quiet"], "[dev]");
+parallelChecks.push(check("ws_local preserves text opcode across fragmented WebSocket continuation frames", async () => {
+  const port = await freePort();
+  const dev = await serverOn("node", ["deploy/dev_server.mjs", "--site", site, "--disc", disc, "--port", String(port), "--quiet"], "[dev]");
   const net = await import("node:net");
   try {
     const got = await new Promise((resolve, reject) => {
-      const sock = net.connect(18738, "127.0.0.1", () => {
-        sock.write("GET /rooms/stream HTTP/1.1\r\nHost: 127.0.0.1:18738\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+      const sock = net.connect(port, "127.0.0.1", () => {
+        sock.write(`GET /rooms/stream HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
       });
       const mkFrame = (fin, op, str) => {
         const p = Buffer.from(str), mask = Buffer.from([1, 2, 3, 4]);
@@ -1217,6 +1422,9 @@ await check("ws_local preserves text opcode across fragmented WebSocket continua
         for (let i = 0; i < p.length; i++) out[6 + i] = p[i] ^ mask[i & 3];
         return out;
       };
+      const done = (fn, arg) => { clearTimeout(timer); fn(arg); };
+      const timer = setTimeout(() => { sock.destroy(); done(reject, new Error("no pong for fragmented text frame")); }, 2000);
+      timer.unref?.();
       let buf = Buffer.alloc(0), upgraded = false;
       sock.on("data", (c) => {
         buf = Buffer.concat([buf, c]);
@@ -1228,18 +1436,18 @@ await check("ws_local preserves text opcode across fragmented WebSocket continua
           // Fragmented text frame: {"type": + "ping"} across op=1 (fin=0) and op=0 (fin=1)
           sock.write(Buffer.concat([mkFrame(false, 1, '{"type":'), mkFrame(true, 0, '"ping"}')]));
         }
-        if (buf.toString("utf8").includes('"pong"')) { sock.destroy(); resolve(true); }
+        if (buf.toString("utf8").includes('"pong"')) { sock.destroy(); done(resolve, true); }
       });
-      sock.on("error", reject);
-      setTimeout(() => { sock.destroy(); reject(new Error("no pong for fragmented text frame")); }, 2000);
+      sock.on("error", (err) => done(reject, err));
     });
     assert.equal(got, true);
   } finally { dev.kill(); }
-});
+}));
 
 await check("F_READY starts 30s countdown on first ready, accelerates to 3s when all ready, and broadcasts F_START", async () => {
   const { RoomCore, frame, F_HELLO, F_READY, F_START, ROOM_MAGIC, ROOM_VERSION } = await import("./room.mjs");
-  const room = new RoomCore("", () => {});
+  const clock = fakeClock();
+  const room = new RoomCore("", () => {}, null, clock);
   room.countdownMs = 30_000;
   room.allReadyMs = 80;
   const rxA = [], rxB = [];
@@ -1253,7 +1461,7 @@ await check("F_READY starts 30s countdown on first ready, accelerates to 3s when
     body.set(new TextEncoder().encode(name), 8);
     return frame(F_HELLO, body);
   };
-  assert.equal(room.message(a, mkHello("Angel")), true);
+  assert.equal(room.message(a, mkHello("Alonso")), true);
   assert.equal(room.message(b, mkHello("ALO")), true);
   rxA.length = 0; rxB.length = 0;
   // First player presses Ready -> 30s countdown begins (~30000ms remaining)
@@ -1274,14 +1482,15 @@ await check("F_READY starts 30s countdown on first ready, accelerates to 3s when
   assert.ok(rem3 > 25_000 && rem3 <= 30_000, `expected extended ~30s countdown on unready, got ${rem3}`);
   rxA.length = 0; rxB.length = 0;
   assert.equal(room.message(a, frame(F_READY, Uint8Array.of(1))), true);
-  await new Promise((r) => setTimeout(r, 140));
+  clock.advance(80);
   assert.ok(rxA.some((f) => f[4] === F_START), "host received F_START");
   assert.ok(rxB.some((f) => f[4] === F_START), "peer received F_START");
 });
 
 await check("RoomCore: round-robin addresses, ROOM_MAX=11, nonce ghost eviction, host flag, 10s HELLO timeout", async () => {
   const { RoomCore, frame, F_HELLO, F_WELCOME, F_REJECT, F_MEMBERS, ROOM_MAGIC, ROOM_VERSION } = await import("./room.mjs");
-  const room = new RoomCore("", () => {}, null, { helloTimeoutMs: 40 });
+  const clock = fakeClock();
+  const room = new RoomCore("", () => {}, null, { ...clock, helloTimeoutMs: 40 });
   const mk = (name, nonce = null, host = false) => {
     const body = new Uint8Array(nonce === null ? 56 : 65), dv = new DataView(body.buffer);
     dv.setUint32(0, ROOM_MAGIC, true); dv.setUint32(4, ROOM_VERSION, true);
@@ -1323,14 +1532,17 @@ await check("RoomCore: round-robin addresses, ROOM_MAX=11, nonce ghost eviction,
   room.leave(guest.me);
   // No HELLO within helloTimeoutMs: closed.
   const mute = peer("mute");
-  await new Promise((r) => setTimeout(r, 80));
+  clock.advance(39);
+  assert.equal(mute.closed, 0);
+  clock.advance(1);
   assert.equal(mute.closed, 1);
   assert.equal(mute.me.dead, true);
 });
 
 await check("Ready: a leave mid-countdown cancels it, and a second race starts again", async () => {
   const { RoomCore, frame, F_HELLO, F_READY, F_START, ROOM_MAGIC, ROOM_VERSION } = await import("./room.mjs");
-  const room = new RoomCore("", () => {}, null, { countdownMs: 60, allReadyMs: 20 });
+  const clock = fakeClock();
+  const room = new RoomCore("", () => {}, null, { ...clock, countdownMs: 60, allReadyMs: 20 });
   const mk = (name) => {
     const body = new Uint8Array(56), dv = new DataView(body.buffer);
     dv.setUint32(0, ROOM_MAGIC, true); dv.setUint32(4, ROOM_VERSION, true); body.set(new TextEncoder().encode(name), 8);
@@ -1342,7 +1554,7 @@ await check("Ready: a leave mid-countdown cancels it, and a second race starts a
   room.message(b, frame(F_READY, Uint8Array.of(1)));
   room.leave(a);
   assert.equal(room.countdownEnd, 0);
-  await new Promise((r) => setTimeout(r, 100));
+  clock.advance(100);
   assert.ok(!rx.b.includes(F_START), "no F_START after the countdown was cancelled");
   const c = room.connect((f) => rx.a.push(f[4]), () => {}, "c");
   room.message(c, mk("c"));
@@ -1350,7 +1562,7 @@ await check("Ready: a leave mid-countdown cancels it, and a second race starts a
     rx.b.length = 0;
     room.message(b, frame(F_READY, Uint8Array.of(1)));
     room.message(c, frame(F_READY, Uint8Array.of(1)));
-    await new Promise((r) => setTimeout(r, 60));
+    clock.advance(60);
     assert.equal(rx.b.filter((t) => t === F_START).length, 1, `race ${race + 1} starts once`);
     assert.ok(room.members.every((m) => !m.ready), "ready flags reset after F_START");
   }
@@ -1436,7 +1648,8 @@ await check("F_PING echoes the 8-byte body as F_PONG to the sender only; other l
 });
 
 await check("F_PRESENCE: trailing presence bytes, booting clears ready and blocks the fast countdown, booting host holds F_START", async () => {
-  const { room, join, ready, frame, F_READY, F_PRESENCE, F_START, BOOT_CAP_MS } = await roomKit({ countdownMs: 120, allReadyMs: 30 });
+  const clock = fakeClock();
+  const { room, join, ready, frame, F_READY, F_PRESENCE, F_START, BOOT_CAP_MS } = await roomKit({ ...clock, countdownMs: 120, allReadyMs: 30 });
   const host = join("host", 1, true), g = join("guest", 2, false), h = join("late", 3, false);
   const pres = (p, st) => room.message(p.me, frame(F_PRESENCE, Uint8Array.of(st)));
   const rdy = (p, on = 1) => room.message(p.me, frame(F_READY, Uint8Array.of(on)));
@@ -1463,20 +1676,20 @@ await check("F_PRESENCE: trailing presence bytes, booting clears ready and block
   pres(h, 1); rdy(h);
   r = ready(host.rx.at(-1));
   assert.ok(r.rem > 0 && r.rem <= 30, `all lobby ready -> fast, got ${r.rem}`);
-  await new Promise((ok) => setTimeout(ok, 80));
+  clock.advance(80);
   assert.equal(host.rx.filter((f) => f[4] === F_START).length, 1);
   // Booting host: the countdown expires but F_START is held until the host reaches the lobby.
   for (const p of [host, g, h]) p.rx.length = 0;
   pres(host, 0);
   rdy(g);
-  await new Promise((ok) => setTimeout(ok, 180));
+  clock.advance(180);
   assert.equal(g.rx.filter((f) => f[4] === F_START).length, 0, "held while host boots");
   r = ready(g.rx.at(-1));
   assert.ok(r.rem > 15_000 && r.rem <= BOOT_CAP_MS, `held until the boot cap, got ${r.rem}`);
   pres(host, 1);
   r = ready(g.rx.at(-1));
   assert.ok(r.rem > 30 && r.rem <= 120, `host in lobby -> the countdown starts over, got ${r.rem}`);
-  await new Promise((ok) => setTimeout(ok, 180));
+  clock.advance(180);
   assert.equal(g.rx.filter((f) => f[4] === F_START).length, 1, "starts once the host is in the lobby");
   // Racing clears ready too.
   rdy(g); pres(g, 2);
@@ -1920,7 +2133,386 @@ await check("Host F_PRESENCE(0) clears cached hostBeacons so joiners never get s
   room.leave(guest);
 });
 
+await check("GET /room/<id>/info?track= never mutates room state and rejects invalid track strings", async () => {
+  const e = { ...env, ROOM: durableNamespace(RoomObject, env) };
+  const r1 = await worker.fetch(new Request(base + "/room/info-safe/info?track=suzuka"), e);
+  assert.equal(r1.status, 200);
+  assert.equal((await r1.json()).track, "suzuka");
+  const r2 = await worker.fetch(new Request(base + "/room/info-safe/info"), e);
+  assert.equal((await r2.json()).track, "bahrain", "GET /info did not persist ?track=");
+  const r3 = await worker.fetch(new Request(base + "/room/info-safe/info?track=../../evil%20x"), e);
+  assert.equal((await r3.json()).track, "bahrain", "invalid track query rejected");
+});
+
+await check("private gate normalizes //evil.com/?key= redirect to same-origin path", async () => {
+  const pe = { ...env, F1CE_PRIVATE: "1", F1CE_SITE_KEY: "s3cr3t" };
+  const r = await worker.fetch(new Request("https://f1champs.cc//evil.com/?key=s3cr3t"), pe);
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get("location"), "/evil.com/");
+});
+
+await check("storeBeacon returns 503 on transient TELEMETRY R2 put failure", async () => {
+  const te = { ...env, TELEMETRY: { put: async () => { throw new Error("r2 unavailable"); } } };
+  const r = await worker.fetch(new Request(base + "/crash", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ format: "fce-funnel-1", ev: "open" }),
+  }), te);
+  assert.equal(r.status, 503);
+});
+
+await check("RoomCore ghost eviction cleans stale votes and failed F_WELCOME resets empty room state", async () => {
+  const { RoomCore, frame, F_HELLO, F_PRESENCE, F_VOTE, ROOM_MAGIC, ROOM_VERSION } = await import("./room.mjs");
+  const room = new RoomCore("", () => {});
+  const mk = (name, nonce, host) => {
+    const body = new Uint8Array(65), dv = new DataView(body.buffer);
+    dv.setUint32(0, ROOM_MAGIC, true); dv.setUint32(4, ROOM_VERSION, true);
+    body.set(new TextEncoder().encode(name), 8);
+    dv.setBigUint64(56, BigInt(nonce), true);
+    body[64] = (host ? 1 : 0) | 2;
+    return frame(F_HELLO, body);
+  };
+  const h1 = room.connect(() => {}, () => {}, "h1");
+  assert.equal(room.message(h1, mk("Host", 77, true)), true);
+  room.message(h1, frame(F_VOTE, Uint8Array.of(9))); // vote Canada
+  room.message(h1, frame(F_PRESENCE, Uint8Array.of(2))); // raceInProgress = true
+  assert.equal(room.raceInProgress, true);
+  // Same nonce reconnects, evicts h1, then F_WELCOME send fails -> room becomes empty and raceInProgress resets
+  const h2 = room.connect(() => { throw new Error("broken pipe"); }, () => {}, "h2");
+  assert.equal(room.message(h2, mk("Host", 77, true)), false);
+  assert.equal(room.members.length, 0);
+  assert.equal(room.raceInProgress, false, "raceInProgress cleared after ghost eviction + failed welcome");
+});
+
+// ---- Presence (players = open /rooms/stream sockets) and the host tag shown in active.host.
+const streamOpen = async (e) => {
+  const res = await worker.fetch(new Request(base + "/rooms/stream", { headers: { upgrade: "websocket" } }), e);
+  const srv = res.webSocket.server, msgs = [];
+  srv.out = { send: (m) => msgs.push(JSON.parse(m)), close: () => {} };
+  for (const m of srv.pending.splice(0)) msgs.push(JSON.parse(m)); // the hello went out before the test attached
+  return { srv, msgs };
+};
+const roomsOf = async (e) => (await worker.fetch(new Request(base + "/rooms"), e)).json();
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+await check("players = open /rooms/stream sockets: in GET /rooms, the hello and every frame; joins and leaves coalesce into one push", async () => {
+  const e = freshEnv({ F1CE_PRESENCE_MS: "25" });
+  assert.equal((await roomsOf(e)).players, 0);
+  const a = await streamOpen(e);
+  assert.equal(a.msgs[0].type, "rooms");
+  assert.equal(a.msgs[0].players, 1, "hello counts the new socket");
+  assert.equal((await roomsOf(e)).players, 1);
+
+  // Three listeners arrive in the same instant: GET /rooms is exact at once, the stream pushes ONE frame after PRESENCE_MS.
+  const [b, c, d] = [await streamOpen(e), await streamOpen(e), await streamOpen(e)];
+  assert.equal((await roomsOf(e)).players, 4);
+  assert.equal(d.msgs[0].players, 4);
+  assert.equal(a.msgs.length, 1, "no per-arrival frame");
+  await sleepMs(45);
+  assert.equal(a.msgs.length, 2, "exactly one coalesced push for three arrivals");
+  assert.equal(a.msgs[1].players, 4);
+  assert.ok(a.msgs[1].seq > a.msgs[0].seq);
+  assert.equal(b.msgs.at(-1).players, 4);
+
+  // A leave is pushed the same way; error + close on one socket counts once.
+  c.srv.emit("error", {});
+  c.srv.emit("close", {});
+  assert.equal((await roomsOf(e)).players, 3);
+  await sleepMs(45);
+  assert.equal(a.msgs.at(-1).players, 3);
+  assert.equal(a.msgs.length, 3);
+  assert.equal(c.msgs.at(-1).players, 4, "a closed listener gets nothing further");
+
+  // A "refresh" reply carries it too; a listener whose send throws is dropped from the count.
+  a.srv.emit("message", { data: JSON.stringify({ type: "refresh" }) });
+  assert.equal(a.msgs.at(-1).players, 3);
+  b.srv.out = { send: () => { throw new Error("reset by peer"); }, close: () => {} };
+  await worker.fetch(new Request(base + "/rooms/claim", { method: "POST", body: JSON.stringify({ kind: "gp", track: "monza", id: "gp-monza" }) }), e);
+  assert.equal((await roomsOf(e)).players, 2, "dead listener evicted by the failed push");
+  await sleepMs(45);
+  assert.equal(a.msgs.at(-1).players, 2);
+  for (const x of [a, d]) x.srv.emit("close", {});
+  assert.equal((await roomsOf(e)).players, 0);
+});
+
+await check("active.host: claim tag first, then the room's own host name; sanitized, never sticky on an unnamed successor", async () => {
+  const e = freshEnv();
+  const stream = await streamOpen(e);
+  const reg = e.ROOM.get("$rooms");
+  const postReg = (qs) => reg.fetch(new Request(`https://internal/__registry?${qs}`, { method: "POST" }));
+  const claim = await (await worker.fetch(new Request(base + "/rooms/claim", { method: "POST",
+    body: JSON.stringify({ kind: "gp", track: "monza", id: "gp-monza", tag: "  ALO<b>%$ " }) }), e)).json();
+  assert.equal(claim.active.host, "ALOb", "claim tag is cleaned (markup and symbols out)");
+  assert.equal((await roomsOf(e)).active.host, "ALOb");
+  assert.equal(stream.msgs.at(-1).active.host, "ALOb", "stream frames carry it");
+  const longTag = await (await worker.fetch(new Request(base + "/rooms/claim", { method: "POST",
+    body: JSON.stringify({ kind: "gp", track: "monza", id: "gp-monza", renew: true, token: claim.token, tag: "x".repeat(40) }) }), e)).json();
+  assert.equal(longTag.active.host, "ALOb", "a renewal never rewrites the tag");
+
+  // The room's first publish without a name keeps the claim's tag; once it names its host, that name wins.
+  await postReg("id=gp-monza&online=1&kind=gp&track=monza&hasHost=1&phase=lobby");
+  assert.equal((await roomsOf(e)).active.host, "ALOb");
+  await postReg("id=gp-monza&online=1&kind=gp&track=monza&hasHost=1&phase=lobby&host=Max%20Verstappen%20the%20Great");
+  const named = (await roomsOf(e)).active;
+  assert.equal(named.host, "Max Verstappen");   // 15 chars
+  assert.equal(stream.msgs.at(-1).active.host, "Max Verstappen");
+  // A new host with no name must not inherit the previous one's tag.
+  await postReg("id=gp-monza&online=1&kind=gp&track=monza&hasHost=1&phase=lobby&host=");
+  assert.equal((await roomsOf(e)).active.host, "");
+  await postReg("id=gp-monza&online=0&kind=gp&track=monza");
+
+  // End to end through the real objects: a GP host's HELLO name, a Free Practice player's ?name=.
+  const ws = await worker.fetch(new Request(base + "/room/gp-spa", { headers: { upgrade: "websocket" } }), e);
+  ws.webSocket.server.out = { send: () => {}, close: () => {} };
+  const h = FRAME(1, HELLO("Ayrton"));
+  ws.webSocket.server.emit("message", { data: h.buffer.slice(h.byteOffset, h.byteOffset + h.byteLength) });
+  await e.ROOM.get("gp-spa").regChain;
+  assert.equal((await roomsOf(e)).active.host, "Ayrton");
+  ws.webSocket.server.emit("close", {});
+  await e.ROOM.get("gp-spa").regChain;
+  assert.equal((await roomsOf(e)).active, null);
+  const prac = await worker.fetch(new Request(base + "/practice/suzuka?name=Bob", { headers: { upgrade: "websocket" } }), e);
+  prac.webSocket.server.out = { send: () => {}, close: () => {} };
+  await e.PRACTICE.get("fp:suzuka").regChain;
+  assert.equal((await roomsOf(e)).active.host, "Bob");
+  prac.webSocket.server.emit("close", {});
+});
+
+// ---- Usernames: POST /names/claim, GET /names/check (one "$names" Durable Object, SHA-256 of the token at rest).
+await check("/names: claim, idempotent reclaim, case-insensitive taken, invalid, rename releases, check, tokens never leak", async () => {
+  const e = freshEnv();
+  let n = 0;
+  const ipOf = () => `10.1.0.${++n}`; // each client its own address: this check is not about the rate limit
+  const claim = (body, ip = ipOf(), env2 = e) => worker.fetch(new Request(base + "/names/claim", { method: "POST",
+    headers: { "content-type": "application/json", "cf-connecting-ip": ip }, body: typeof body === "string" ? body : JSON.stringify(body) }), env2);
+  const chk = (name, ip = ipOf(), env2 = e) => worker.fetch(new Request(base + "/names/check?name=" + encodeURIComponent(name), { headers: { "cf-connecting-ip": ip } }), env2);
+  const J = async (res) => ({ status: res.status, ...(await res.json()) });
+
+  const a = await claim({ name: "Alo_1" });
+  assert.equal(a.status, 200);
+  assert.equal(a.headers.get("cross-origin-opener-policy"), "same-origin");
+  assert.equal(a.headers.get("cache-control"), "no-store");
+  assert.match(a.headers.get("content-type"), /^application\/json/);
+  const A = await a.json();
+  assert.equal(A.ok, true);
+  assert.equal(A.name, "Alo_1");
+  assert.match(A.token, /^[0-9a-f]{32}$/, "128-bit token");
+
+  // Check: lowercase key, display case kept elsewhere; free names are available.
+  assert.deepEqual(await J(await chk("alo_1")), { status: 200, ok: true, name: "alo_1", available: false });
+  assert.deepEqual(await J(await chk("ALO_1")), { status: 200, ok: true, name: "ALO_1", available: false });
+  assert.deepEqual(await J(await chk("Other.9")), { status: 200, ok: true, name: "Other.9", available: true });
+  assert.equal((await chk("ab")).status, 400);
+  assert.deepEqual(await J(await chk("bad name!")), { status: 400, ok: false, error: "invalid" });
+  assert.equal((await chk("x".repeat(16))).status, 400);
+  assert.equal((await chk("")).status, 400);
+  assert.equal((await chk("Álo_9")).status, 400);
+  assert.equal((await worker.fetch(new Request(base + "/names/check"), e)).status, 400);
+  assert.equal((await worker.fetch(new Request(base + "/names/check?name=free_one", { method: "HEAD" }), e)).status, 200);
+
+  // At rest: the lowercase key holds the display name and the token's SHA-256, never the token.
+  const store = e.ROOM.get("$names").state.storage;
+  const row = await store.get("n:alo_1");
+  const sha = async (t) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  assert.deepEqual(row, { name: "Alo_1", h: await sha(A.token) });
+  assert.notEqual(row.h, A.token);
+  assert.equal(await store.get(`t:${A.token}`), undefined);
+
+  // Same token, same name: 200 and the same token; a case change is allowed and shows.
+  assert.deepEqual(await J(await claim({ name: "Alo_1", token: A.token })), { status: 200, ok: true, name: "Alo_1", token: A.token });
+  assert.deepEqual(await J(await claim({ name: "ALO_1", token: A.token })), { status: 200, ok: true, name: "ALO_1", token: A.token });
+  assert.equal((await store.get("n:alo_1")).name, "ALO_1");
+
+  // Taken for anyone else, whatever the case, with no token, a forged token or another player's token; nothing leaks.
+  const B = await (await claim({ name: "Bravo9" })).json();
+  const forged = "0".repeat(32);
+  for (const body of [{ name: "alo_1" }, { name: "ALO_1", token: forged }, { name: "aLo_1", token: B.token }]) {
+    const t = await claim(body);
+    assert.equal(t.status, 409);
+    const text = await t.text();
+    assert.deepEqual(JSON.parse(text), { ok: false, error: "taken" });
+    assert.ok(!text.includes(A.token) && !text.includes(B.token));
+  }
+  assert.equal((await store.get("n:bravo9")).name, "Bravo9", "a failed claim changes nothing");
+  assert.equal(await store.get("n:alo_1").then((r) => r.h), await sha(A.token));
+
+  // Rename: one name per token. The old one is free at once, the new one is taken, the token stays.
+  assert.deepEqual(await J(await claim({ name: "Charlie", token: A.token })), { status: 200, ok: true, name: "Charlie", token: A.token });
+  assert.equal((await (await chk("alo_1")).json()).available, true);
+  assert.equal((await (await chk("charlie")).json()).available, false);
+  assert.equal(await store.get("n:alo_1"), undefined);
+  const reuse = await J(await claim({ name: "Alo_1" }));
+  assert.equal(reuse.status, 200);
+  assert.notEqual(reuse.token, A.token, "a free name goes to whoever asks next, with a new token");
+  // The renamed token still owns Charlie, and the previous owner cannot walk back into Alo_1.
+  assert.equal((await claim({ name: "Alo_1", token: A.token })).status, 409);
+
+  // An unknown but well-formed token is never adopted: the server mints its own.
+  const stranger = await J(await claim({ name: "Delta_4", token: forged }));
+  assert.equal(stranger.status, 200);
+  assert.match(stranger.token, /^[0-9a-f]{32}$/);
+  assert.notEqual(stranger.token, forged);
+  // A malformed token is ignored like an absent one.
+  assert.equal((await J(await claim({ name: "Echo_5", token: "not-a-token" }))).status, 200);
+
+  // Invalid: syntax, types, bad JSON, empty body, over the 512-byte cap.
+  for (const body of [{ name: "ab" }, { name: "a b c" }, { name: "x".repeat(16) }, { name: 12345 }, { name: "Álo_9" }, { name: "n@me" }, {}, [], "null", "{nope", ""]) {
+    const bad = await J(await claim(body));
+    assert.deepEqual([bad.status, bad.ok, bad.error], [400, false, "invalid"], JSON.stringify(body));
+  }
+  assert.deepEqual(await J(await claim({ name: "Foxtrot", pad: "x".repeat(600) })), { status: 413, ok: false, error: "too_big" });
+  for (const ok of ["abc", "A".repeat(15), "a.b-c_d", "123"]) assert.equal((await claim({ name: ok })).status, 200, ok);
+
+  // Methods, the private gate, no storage binding.
+  const wrong = [["GET", "/names/claim", "POST"], ["DELETE", "/names/claim", "POST"], ["POST", "/names/check", "GET, HEAD"], ["PUT", "/names/check", "GET, HEAD"]];
+  for (const [method, path, allow] of wrong) {
+    const r = await worker.fetch(new Request(base + path, { method, body: method === "GET" ? undefined : "{}" }), e);
+    assert.equal(r.status, 405, `${method} ${path}`);
+    assert.equal(r.headers.get("allow"), allow);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+  }
+  const priv = { ...e, F1CE_PRIVATE: "1", F1CE_SITE_KEY: "s3cret" };
+  assert.equal((await claim({ name: "Golf_7" }, ipOf(), priv)).status, 403);
+  assert.equal((await chk("Golf_7", ipOf(), priv)).status, 403);
+  assert.equal((await chk("Golf_7")).status, 200);
+  assert.equal((await chk("Golf_7", ipOf(), { BUCKET: env.BUCKET })).status, 503);
+});
+
+await check("/names: simultaneous claims of one name have exactly one winner; names survive the object being evicted", async () => {
+  const e = freshEnv();
+  const claim = (name, i) => worker.fetch(new Request(base + "/names/claim", { method: "POST",
+    headers: { "cf-connecting-ip": `10.2.0.${i}` }, body: JSON.stringify({ name }) }), e);
+  const res = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => claim(["Race_1", "race_1", "RACE_1"][i % 3], i)));
+  const codes = res.map((r) => r.status).sort();
+  assert.deepEqual(codes, [200, 409, 409, 409, 409, 409]);
+  const winner = await res.find((r) => r.status === 200).json();
+
+  // Eviction: a brand-new object over the same storage still knows the name and recognises the token.
+  const old = e.ROOM.get("$names");
+  const reborn = new RoomObject(old.state, e);
+  const again = await reborn.fetch(new Request("https://internal/__names/claim", { method: "POST",
+    headers: { "cf-connecting-ip": "10.2.1.1" }, body: JSON.stringify({ name: "race_1", token: winner.token }) }));
+  assert.deepEqual(await again.json(), { ok: true, name: "race_1", token: winner.token });
+  const other = await reborn.fetch(new Request("https://internal/__names/check?name=RACE_1", { headers: { "cf-connecting-ip": "10.2.1.2" } }));
+  assert.equal((await other.json()).available, false);
+});
+
+await check("/names: per-IP token buckets (10 claims, 60 checks a minute) answer 429 slow_down, refill, and never mix addresses", async () => {
+  const e = freshEnv();
+  const realNow = Date.now;
+  let fakeNow = 50_000_000;
+  Date.now = () => fakeNow;
+  try {
+    const claim = (ip, name = "Rate_1", token) => worker.fetch(new Request(base + "/names/claim", { method: "POST",
+      headers: { "cf-connecting-ip": ip }, body: JSON.stringify({ name, token }) }), e);
+    const chk = (ip) => worker.fetch(new Request(base + "/names/check?name=Rate_1", { headers: { "cf-connecting-ip": ip } }), e);
+    const first = await (await claim("7.7.7.7")).json();
+    for (let i = 1; i < 10; i++) assert.equal((await claim("7.7.7.7", "Rate_1", first.token)).status, 200, `claim ${i + 1}`);
+    const slow = await claim("7.7.7.7", "Rate_1", first.token);
+    assert.equal(slow.status, 429);
+    assert.deepEqual(await slow.json(), { ok: false, error: "slow_down" });
+    assert.ok(Number(slow.headers.get("retry-after")) >= 1);
+    assert.equal(slow.headers.get("cross-origin-embedder-policy"), "require-corp");
+    assert.equal((await claim("8.8.8.8", "Rate_2")).status, 200, "another address has its own bucket");
+    assert.equal((await chk("7.7.7.7")).status, 200, "checks have their own bucket");
+    fakeNow += 5_900;
+    assert.equal((await claim("7.7.7.7", "Rate_1", first.token)).status, 429, "not yet one token back");
+    fakeNow += 200; // 6.1 s of a 10/min bucket = one claim
+    assert.equal((await claim("7.7.7.7", "Rate_1", first.token)).status, 200);
+    assert.equal((await claim("7.7.7.7", "Rate_1", first.token)).status, 429);
+
+    for (let i = 0; i < 60; i++) assert.equal((await chk("9.9.9.9")).status, 200, `check ${i + 1}`);
+    assert.equal((await chk("9.9.9.9")).status, 429);
+    fakeNow += 60_000;
+    assert.equal((await chk("9.9.9.9")).status, 200, "a minute later the bucket is full again");
+    // Junk the Worker rejects before the object (bad syntax) costs the object nothing: no bucket spent.
+    for (let i = 0; i < 80; i++) assert.equal((await worker.fetch(new Request(base + "/names/check?name=x", { headers: { "cf-connecting-ip": "6.6.6.6" } }), e)).status, 400);
+    assert.equal((await worker.fetch(new Request(base + "/names/check?name=fine_one", { headers: { "cf-connecting-ip": "6.6.6.6" } }), e)).status, 200);
+  } finally { Date.now = realNow; }
+});
+
+await check("audit regressions: ready-countdown anti-stall, host-reconnect race unlock, claim 413/track validation, PracticeCore cap+rate-limit", async () => {
+  // 1. Ready-countdown cannot be stalled past baseCountdownEnd by F_READY(0) in the last allReadyMs window.
+  const realNow = Date.now;
+  let fakeNow = 90_000_000;
+  Date.now = () => fakeNow;
+  try {
+    const core = new RoomCore("", () => {}, null, { countdownMs: 30_000, allReadyMs: 3_000 });
+    const h = core.connect(() => {}, () => {}, "h"), g = core.connect(() => {}, () => {}, "g");
+    const mkHello = (name, nonce, host) => {
+      const b = new Uint8Array(65), dv = new DataView(b.buffer);
+      dv.setUint32(0, ROOM_MAGIC, true); dv.setUint32(4, ROOM_VERSION, true);
+      b.set(new TextEncoder().encode(name), 8);
+      dv.setBigUint64(56, BigInt(nonce), true);
+      b[64] = host ? 3 : 2;
+      return frame(F_HELLO, b);
+    };
+    assert.equal(core.message(h, mkHello("HOST", 1, true)), true);
+    assert.equal(core.message(g, mkHello("GUEST", 2, false)), true);
+    core.message(h, frame(F_READY, Uint8Array.of(1)));
+    const baseEnd = core.countdownEnd;
+    assert.equal(baseEnd, fakeNow + 30_000);
+    fakeNow += 28_000; // 2s left (<= allReadyMs=3s)
+    core.message(g, frame(F_READY, Uint8Array.of(0)));
+    assert.equal(core.countdownEnd, baseEnd, "no-op F_READY(0) must not push countdownEnd past baseCountdownEnd");
+    fakeNow += 2_001;
+    core.message(g, frame(F_READY, Uint8Array.of(0)));
+    assert.equal(core.countdownEnd, baseEnd, "cannot reset baseCountdownEnd while countdown active");
+
+    // 2. Host WS reconnect with same nonce followed by F_PRESENCE(LOBBY) unlocks raceInProgress.
+    core.message(h, frame(F_PRESENCE, Uint8Array.of(PRESENCE_RACING)));
+    assert.equal(core.raceInProgress, true);
+    const h2 = core.connect(() => {}, () => {}, "h2");
+    assert.equal(core.message(h2, mkHello("HOST", 1, true)), true);
+    assert.equal(core.raceInProgress, true, "reconnect alone does not prematurely end race");
+    core.message(h2, frame(F_PRESENCE, Uint8Array.of(PRESENCE_LOBBY)));
+    assert.equal(core.raceInProgress, false, "host reporting LOBBY after reconnect unlocks raceInProgress");
+    core.clearCountdown();
+  } finally { Date.now = realNow; }
+
+  // 3. /rooms/claim & release cap oversized bodies (413) and /room upgrade sanitizes invalid ?track=.
+  const e = freshEnv();
+  const big = "x".repeat(2048);
+  const rClaim = await worker.fetch(new Request(base + "/rooms/claim", { method: "POST", body: big }), e);
+  assert.equal(rClaim.status, 413);
+  assert.equal(rClaim.headers.get("cross-origin-embedder-policy"), "require-corp");
+  const rRel = await worker.fetch(new Request(base + "/rooms/claim/release", { method: "POST", body: big }), e);
+  assert.equal(rRel.status, 413);
+  const wsBadTrack = await worker.fetch(new Request(base + "/room/gp-monaco?track=" + encodeURIComponent("BAD TRACK <script>"), { headers: { upgrade: "websocket" } }), e);
+  assert.equal(wsBadTrack.status, 101);
+  const snap = await (await worker.fetch(new Request(base + "/rooms"), e)).json();
+  assert.equal(snap.active.track, "monaco", "invalid ?track= falls back cleanly");
+
+  // 4. PracticeCore enforces max 16 players and caps oversized/spam frames before JSON.parse.
+  const pc = new PracticeCore({ tracks: ["bahrain"], durationMs: 60_000, now: () => 1000 });
+  const peers = [];
+  for (let i = 0; i < 16; i++) peers.push(pc.connect(() => {}, () => {}, { name: "P" + i }));
+  assert.equal(pc.players.size, 16);
+  let closed17 = false;
+  const p17 = pc.connect(() => {}, () => { closed17 = true; }, { name: "P17" });
+  assert.equal(p17.dead, true);
+  assert.equal(closed17, true);
+  assert.equal(pc.players.size, 16);
+  let relayed = 0;
+  const pc2 = new PracticeCore({ tracks: ["bahrain"], durationMs: 60_000, poseBurst: 2, poseRatePerSec: 1, now: () => 1000 });
+  const a = pc2.connect(() => {}, () => {}, { name: "A" });
+  pc2.connect((m) => { if (m.includes('"pose"')) relayed++; }, () => {}, { name: "B" });
+  pc2.message(a, "x".repeat(3000)); // oversized ignored
+  pc2.message(a, "not-json-1");     // spends token 1
+  pc2.message(a, "not-json-2");     // spends token 2
+  pc2.message(a, JSON.stringify({ type: "pose", x: 1, y: 2, z: 3 })); // bucket empty -> dropped
+  assert.equal(relayed, 0, "non-pose spam consumes tokens before JSON.parse");
+});
+
+await Promise.all(parallelChecks);
 await rm(root, { recursive: true, force: true });
 
-console.log(`\n${passed} passed, ${failures.length} failed`);
-if (failures.length) process.exitCode = 1;
+const total = passed + failures.length;
+const ms = Math.round(performance.now() - suiteStart);
+const ok = failures.length === 0 && total > 0;
+if (quiet) {
+  console.log(`${ok ? "PASS" : "FAIL"} test_worker: ${passed}/${total} checks (${ms}ms)`);
+} else {
+  console.log(`\n${passed} passed, ${failures.length} failed (${ms}ms)`);
+}
+if (!ok) process.exitCode = 1;

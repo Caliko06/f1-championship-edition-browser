@@ -22,12 +22,13 @@ bool kb_pop(KbEvent& out);
 void kb_clear();
 void kb_set_typing(bool on);
 bool kb_typing();
-void open_lobby();
 void rooms_refresh();
 void track_warm(const char* track);   // the circuit the next race loads ('' unknown): the page warms its files in OPFS
 void online_warm();   // Multiplayer opened: the page fetches f1ce_online.wasm and ONLINE.BIN's boot reads into OPFS
 std::string rooms_data();
 u32 rooms_gen();
+std::string ui_data();   // the page's online-name state (f1ce_publish_ui_raw): key=value lines for the Main Menu dash
+u32 ui_gen();
 int take_practice_launch_cal();
 void practice_stop();
 void native_launch(const std::string& spec);
@@ -91,29 +92,11 @@ bool quit_requested();
 void request_quit();   // as closing the window (Alt+F4): the game gets CELL_SYSUTIL_REQUEST_EXITGAME and shuts down
 bool audio_push(const float* stereo, u32 frames);   // 48 kHz interleaved stereo; false: dropped (queue full)
 int audio_queued_ms();   // output not yet played, -1 without an audio device
-// The mouse over the window (the replay bar, overlay.cpp): position as a fraction of the window's width and height
-// (-1 outside it), buttons (bit 0 left), time_usec of its last move or button change
-struct MouseState { float x = -1, y = -1; u32 buttons = 0; u64 moved_at = 0; };
-MouseState mouse_state();
 // Presents a guest framebuffer (A8R8G8B8 big-endian in guest memory). CPU path (no GPU renderer).
 void present(u32 ea, u32 pitch, u32 width, u32 height);
 
-// GPU path: makes an OpenGL 3.3 core context current on the calling thread (waits for the
-// window). Returns false if no GL is available (headless).
+// GPU path: makes a WebGL2 context current on the calling thread. Returns false if unavailable (headless).
 bool gl_begin();
-void* gl_proc(const char* name);
 void gl_swap();
-// A second context sharing objects with the one made current by gl_begin (call on that thread); a worker thread
-// then makes it current with gl_make_current. Returns null if unavailable.
-void* gl_create_shared_context(bool share = true);   // share = false: a separate share group
-bool gl_make_current(void* ctx);
 void gl_drawable_size(int* w, int* h);
-// Vulkan path: waits for the window and loads the Vulkan library. Returns vkGetInstanceProcAddr, or null if unavailable.
-void* vk_begin();
-const char* const* vk_instance_extensions(u32* count);   // what the window system needs
-void* vk_create_surface(void* instance);                  // VkSurfaceKHR of the window, null on failure
-// Saves a frame (host ARGB, top-down) for F1CE_DUMP_FRAMES debugging; dump_frame_due() counts a frame and says whether
-// to dump it (call it once per frame, then dump_frame only when it is true).
-bool dump_frame_due();
-void dump_frame(const u32* argb, u32 width, u32 height);
 }  // namespace host

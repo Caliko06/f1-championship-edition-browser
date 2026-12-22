@@ -1,0 +1,60 @@
+<!doctype html><meta charset="utf-8"><canvas id="c" width="1920" height="1080"></canvas>
+<script type="module">
+// Ceiling of a WebGPU backend for the same draw shape as index.html (N meshes, each own vertex buffer of 3 float4
+// attributes and its own 256 B constant block, 1080p 4x MSAA): 'pass' encodes every draw every frame, 'bundle'
+// records them once and replays with one executeBundles (constants change through one writeBuffer per frame).
+const qs = new URLSearchParams(location.search), N = +(qs.get('n') || 2500), V = 64, TRI = 32;
+window.bench = async () => {
+  if (!navigator.gpu) return { error: 'no navigator.gpu' };
+  const ad = await navigator.gpu.requestAdapter(); if (!ad) return { error: 'no adapter' };
+  const dev = await ad.requestDevice();
+  const ctx = document.getElementById('c').getContext('webgpu'), fmt = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device: dev, format: fmt, alphaMode: 'opaque' });
+  const code = `
+    struct D { c: array<vec4f, 16> };
+    @group(0) @binding(0) var<uniform> d: D;
+    struct O { @builtin(position) p: vec4f, @location(0) c: vec4f };
+    @vertex fn vs(@location(0) a0: vec4f, @location(1) a1: vec4f, @location(2) a2: vec4f) -> O {
+      var o: O; o.p = vec4f(a0.xy * d.c[0].xy + d.c[1].xy, 0.5, 1.0); o.c = a1 + a2 * 0.1; return o; }
+    @fragment fn fs(i: O) -> @location(0) vec4f { return i.c * d.c[2] + d.c[3]; }`;
+  const mod = dev.createShaderModule({ code });
+  const vb = (loc) => ({ arrayStride: 16, attributes: [{ shaderLocation: loc, offset: 0, format: 'float32x4' }] });
+  const bgl = dev.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } }] });
+  const pipe = dev.createRenderPipeline({ layout: dev.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+    vertex: { module: mod, entryPoint: 'vs', buffers: [vb(0), vb(1), vb(2)] }, fragment: { module: mod, entryPoint: 'fs', targets: [{ format: fmt }] },
+    primitive: { topology: 'triangle-list' }, depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' }, multisample: { count: 4 } });
+  const bufs = [];
+  for (let d = 0; d < N; d++) {
+    const cx = (d % 50) / 25 - 1, cy = Math.floor(d / 50) % 50 / 25 - 1, a = [new Float32Array(V * 4), new Float32Array(V * 4), new Float32Array(V * 4)];
+    for (let k = 0; k < V; k++) { const t = k / V * 6.283; a[0].set([cx + Math.cos(t) * 0.02, cy + Math.sin(t) * 0.02, 0, 1], k * 4); a[1].set([Math.random(), Math.random(), Math.random(), 1], k * 4); a[2].set([0.1, 0.2, 0.3, 0], k * 4); }
+    bufs.push(a.map(x => { const b = dev.createBuffer({ size: x.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }); dev.queue.writeBuffer(b, 0, x); return b; }));
+  }
+  const idx = new Uint16Array(TRI * 3); for (let t = 0; t < TRI; t++) idx.set([0, (t + 1) % V, (t + 2) % V], t * 3);
+  const ib = dev.createBuffer({ size: idx.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST }); dev.queue.writeBuffer(ib, 0, idx);
+  const D = new Float32Array(N * 64); for (let d = 0; d < N; d++) { D.set([1, 1, 0, 0, Math.random() * 0.01, 0, 0, 0, 1, 1, 1, 1], d * 64); }
+  const ub = dev.createBuffer({ size: D.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const bg = dev.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: ub, size: 256 } }] });
+  const msaa = dev.createTexture({ size: [1920, 1080], sampleCount: 4, format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+  const depth = dev.createTexture({ size: [1920, 1080], sampleCount: 4, format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+  const encodeDraws = (e) => { e.setPipeline(pipe); e.setIndexBuffer(ib, 'uint16');
+    for (let d = 0; d < N; d++) { e.setVertexBuffer(0, bufs[d][0]); e.setVertexBuffer(1, bufs[d][1]); e.setVertexBuffer(2, bufs[d][2]); e.setBindGroup(0, bg, [d * 256]); e.drawIndexed(TRI * 3); } };
+  const be = dev.createRenderBundleEncoder({ colorFormats: [fmt], depthStencilFormat: 'depth24plus', sampleCount: 4 }); encodeDraws(be); const bundle = be.finish();
+  const frame = (mode) => {
+    D[4] = Math.random() * 0.01; dev.queue.writeBuffer(ub, 0, D);
+    const enc = dev.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [{ view: msaa.createView(), resolveTarget: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, 1] }],
+      depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'discard', depthClearValue: 1 } });
+    if (mode === 'bundle') pass.executeBundles([bundle]); else encodeDraws(pass);
+    pass.end(); dev.queue.submit([enc.finish()]);
+  };
+  const run = async (mode, ms) => {
+    frame(mode); await dev.queue.onSubmittedWorkDone();
+    const t0 = performance.now(); let n = 0, js = 0;
+    while (performance.now() - t0 < ms) { const a = performance.now(); frame(mode); js += performance.now() - a; n++; if (n % 2 == 0) await dev.queue.onSubmittedWorkDone(); }
+    await dev.queue.onSubmittedWorkDone(); const dt = performance.now() - t0;
+    return { mode, frames_per_s: +(n / dt * 1000).toFixed(1), ms_per_frame: +(dt / n).toFixed(2), js_ms_per_frame: +(js / n).toFixed(2) };
+  };
+  const out = []; for (const m of ['pass', 'bundle', 'pass', 'bundle']) out.push(await run(m, 2500));
+  return { N, adapter: ad.info?.description || ad.info?.vendor || '', out };
+};
+</script>

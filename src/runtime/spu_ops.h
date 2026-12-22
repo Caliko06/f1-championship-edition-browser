@@ -338,9 +338,53 @@ OP(rotmah) { v128 r; for (int i = 0; i < 8; i++) { u32 n = (0 - R(RB(w)).h[i]) &
 OP(rotmahi) { u32 n = (0 - I7(w)) & 31; v128 r; for (int i = 0; i < 8; i++) r.sh[i] = (s16)(R(RA(w)).sh[i] >> (n > 15 ? 15 : n)); R(RT(w)) = r; }
 
 // ------------------------------------------------------------------ quadword shifts / rotates
+#ifdef __wasm_simd128__
+// Quadword shifts and rotates (the rotqby of every unaligned load among them). wasm has no 128-bit shift, so the u128
+// forms are calls into compiler-rt; byte moves are one swizzle. Lanes as in the u128: byte 0 is the least significant.
+FORCE_INLINE v128_t qld(const v128& v) { return wasm_v128_load(&v); }
+FORCE_INLINE void qst(v128& v, v128_t x) { wasm_v128_store(&v, x); }
+FORCE_INLINE v128_t qiota() { return wasm_i8x16_const(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15); }
+FORCE_INLINE v128_t qshl_by(v128_t x, u32 n) {   // n <= 31 bytes (16 and more: an index past 15 gives 0)
+    return wasm_i8x16_swizzle(x, wasm_i8x16_sub(qiota(), wasm_i8x16_splat((int8_t)n)));
+}
+FORCE_INLINE v128_t qshr_by(v128_t x, u32 n) { return wasm_i8x16_swizzle(x, wasm_i8x16_add(qiota(), wasm_i8x16_splat((int8_t)n))); }
+FORCE_INLINE v128_t qrot_by(v128_t x, u32 n) {
+    return wasm_i8x16_swizzle(x, wasm_v128_and(wasm_i8x16_sub(qiota(), wasm_i8x16_splat((int8_t)n)), wasm_i8x16_splat(15)));
+}
+// by 0..7 bits: each half shifts and takes what falls out of the other one (in two steps, so that n = 0 takes nothing)
+FORCE_INLINE v128_t qshl_bits(v128_t x, u32 n) {
+    const v128_t low_up = wasm_i64x2_shuffle(wasm_i64x2_const(0, 0), x, 0, 2);
+    return wasm_v128_or(wasm_i64x2_shl(x, n), wasm_u64x2_shr(wasm_u64x2_shr(low_up, 1), 63 - n));
+}
+FORCE_INLINE v128_t qshr_bits(v128_t x, u32 n) {
+    const v128_t high_down = wasm_i64x2_shuffle(x, wasm_i64x2_const(0, 0), 1, 2);
+    return wasm_v128_or(wasm_u64x2_shr(x, n), wasm_i64x2_shl(wasm_i64x2_shl(high_down, 1), 63 - n));
+}
+FORCE_INLINE v128_t qrot_bits(v128_t x, u32 n) {
+    const v128_t swapped = wasm_i64x2_shuffle(x, x, 1, 0);
+    return wasm_v128_or(wasm_i64x2_shl(x, n), wasm_u64x2_shr(wasm_u64x2_shr(swapped, 1), 63 - n));
+}
+#endif
 FORCE_INLINE u128 qshl(u128 x, u32 n) { return n >= 128 ? 0 : x << n; }
 FORCE_INLINE u128 qshr(u128 x, u32 n) { return n >= 128 ? 0 : x >> n; }
 FORCE_INLINE u128 qrot(u128 x, u32 n) { n &= 127; return n ? (x << n) | (x >> (128 - n)) : x; }
+#ifdef __wasm_simd128__
+OP(shlqbi) { qst(R(RT(w)), qshl_bits(qld(R(RA(w))), s.pref(RB(w)) & 7)); }
+OP(shlqbii) { qst(R(RT(w)), qshl_bits(qld(R(RA(w))), (u32)I7(w) & 7)); }
+OP(shlqby) { qst(R(RT(w)), qshl_by(qld(R(RA(w))), s.pref(RB(w)) & 31)); }
+OP(shlqbyi) { qst(R(RT(w)), qshl_by(qld(R(RA(w))), (u32)I7(w) & 31)); }
+OP(shlqbybi) { qst(R(RT(w)), qshl_by(qld(R(RA(w))), (s.pref(RB(w)) >> 3) & 31)); }
+OP(rotqbi) { qst(R(RT(w)), qrot_bits(qld(R(RA(w))), s.pref(RB(w)) & 7)); }
+OP(rotqbii) { qst(R(RT(w)), qrot_bits(qld(R(RA(w))), (u32)I7(w) & 7)); }
+OP(rotqby) { qst(R(RT(w)), qrot_by(qld(R(RA(w))), s.pref(RB(w)) & 15)); }
+OP(rotqbyi) { qst(R(RT(w)), qrot_by(qld(R(RA(w))), (u32)I7(w) & 15)); }
+OP(rotqbybi) { qst(R(RT(w)), qrot_by(qld(R(RA(w))), (s.pref(RB(w)) >> 3) & 15)); }
+OP(rotqmbi) { qst(R(RT(w)), qshr_bits(qld(R(RA(w))), (0 - s.pref(RB(w))) & 7)); }
+OP(rotqmbii) { qst(R(RT(w)), qshr_bits(qld(R(RA(w))), (0 - (u32)I7(w)) & 7)); }
+OP(rotqmby) { qst(R(RT(w)), qshr_by(qld(R(RA(w))), (0 - s.pref(RB(w))) & 31)); }
+OP(rotqmbyi) { qst(R(RT(w)), qshr_by(qld(R(RA(w))), (0 - (u32)I7(w)) & 31)); }
+OP(rotqmbybi) { qst(R(RT(w)), qshr_by(qld(R(RA(w))), (0 - (s.pref(RB(w)) >> 3)) & 31)); }
+#else
 OP(shlqbi) { setq(R(RT(w)), qshl(q(R(RA(w))), s.pref(RB(w)) & 7)); }
 OP(shlqbii) { setq(R(RT(w)), qshl(q(R(RA(w))), (u32)I7(w) & 7)); }
 OP(shlqby) { setq(R(RT(w)), qshl(q(R(RA(w))), (s.pref(RB(w)) & 31) * 8)); }
@@ -356,6 +400,7 @@ OP(rotqmbii) { setq(R(RT(w)), qshr(q(R(RA(w))), (0 - (u32)I7(w)) & 7)); }
 OP(rotqmby) { setq(R(RT(w)), qshr(q(R(RA(w))), ((0 - s.pref(RB(w))) & 31) * 8)); }
 OP(rotqmbyi) { setq(R(RT(w)), qshr(q(R(RA(w))), ((0 - (u32)I7(w)) & 31) * 8)); }
 OP(rotqmbybi) { setq(R(RT(w)), qshr(q(R(RA(w))), ((0 - (s.pref(RB(w)) >> 3)) & 31) * 8)); }
+#endif
 
 // ------------------------------------------------------------------ compares
 OP(ceq) { R(RT(w)).pi = _mm_cmpeq_epi32(R(RA(w)).pi, R(RB(w)).pi); }

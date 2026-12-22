@@ -12,6 +12,9 @@
 #include "host.h"
 #include "kernel.h"
 #include "overlay.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -490,29 +493,34 @@ void savedata_arm_delete(const std::string& dir) {
 }
 
 namespace {
-s32 logged(const char* what, s32 r) {
+s32 logged(const char* what, s32 r, bool flush = false) {
     if (r == RET_CANCEL) LOG_I("savedata: %s -> cancelled", what);
     else if (r != CELL_OK) LOG_W("savedata: %s -> %08x", what, (u32)r);
-    else LOG_I("savedata: %s -> ok", what);
+    else {
+        LOG_I("savedata: %s -> ok", what);
+#ifdef __EMSCRIPTEN__
+        if (flush) MAIN_THREAD_ASYNC_EM_ASM({ if (Module.fceSaveNow) Module.fceSaveNow(); });
+#endif
+    }
     return r;
 }
 }  // namespace
 
 // cellSaveDataList{Save,Load}(version, setList, setBuf, funcList, funcStat, funcFile, container, userdata)
 HLE_FUNC(cellSaveDataListSave) {
-    RET(logged("list save", run_list(c, true, (u32)ARG(1), (u32)ARG(2), (u32)ARG(3), (u32)ARG(4), (u32)ARG(5), (u32)ARG(7))));
+    RET(logged("list save", run_list(c, true, (u32)ARG(1), (u32)ARG(2), (u32)ARG(3), (u32)ARG(4), (u32)ARG(5), (u32)ARG(7)), true));
 }
 HLE_FUNC(cellSaveDataListLoad) {
     RET(logged("list load", run_list(c, false, (u32)ARG(1), (u32)ARG(2), (u32)ARG(3), (u32)ARG(4), (u32)ARG(5), (u32)ARG(7))));
 }
 // cellSaveDataAuto{Save,Load}(version, dirName, errDialog, setBuf, funcStat, funcFile, container, userdata)
 HLE_FUNC(cellSaveDataAutoSave) {
-    RET(logged("auto save", run_auto(c, true, gstr((u32)ARG(1), 32), (u32)ARG(3), (u32)ARG(4), (u32)ARG(5), (u32)ARG(7))));
+    RET(logged("auto save", run_auto(c, true, gstr((u32)ARG(1), 32), (u32)ARG(3), (u32)ARG(4), (u32)ARG(5), (u32)ARG(7)), true));
 }
 HLE_FUNC(cellSaveDataAutoLoad) {
     RET(logged("auto load", run_auto(c, false, gstr((u32)ARG(1), 32), (u32)ARG(3), (u32)ARG(4), (u32)ARG(5), (u32)ARG(7))));
 }
 // cellSaveDataDelete(container): the system's deletion list
 HLE_FUNC(cellSaveDataDelete) {
-    RET(logged("delete", run_delete()));
+    RET(logged("delete", run_delete(), true));
 }

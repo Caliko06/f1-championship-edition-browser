@@ -8,13 +8,16 @@
 // WebSocket garbage/flood on /room/<id>; the server must answer every one below 500 and stay up.
 // Usage: node tools/qa_break.mjs [scenario regex]   ->  qa-out/break/{summary.json,<name>.png}   exit 1 if any FAIL
 import { launch, sleep, puppeteer, driver, qaState, qaConsole, watch } from "./_browser.mjs";
-import { spawn, execFileSync } from "child_process";
+import { spawn, execFile, execFileSync } from "child_process";
+import { promisify } from "util";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import net from "net";
 import http from "http";
 import https from "https";
+
+const execFileAsync = promisify(execFile);
 
 const SITE = process.env.SITE_DIR || "build-wasm-web/site", OUT = "qa-out/break", BOOT_S = +(process.env.BOOT_S || 120);
 const only = process.argv[2] ? new RegExp(process.argv[2]) : null;
@@ -36,7 +39,17 @@ async function devServer(port) {
 }
 const stopServer = (s) => new Promise((r) => { if (s.p.exitCode !== null || s.p.signalCode) return r(); s.p.once("exit", r); s.p.kill("SIGKILL"); });
 
-// Proxy in front of a dev server: TLS (a real https origin for any host name) and/or flaky (fail some disc reads,
+let cachedTls = null;
+function getTlsCert() {
+  if (!cachedTls) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fce-tls-"));
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=f1champs.cc", "-days", "1",
+      "-keyout", `${dir}/k.pem`, "-out", `${dir}/c.pem`], { stdio: "ignore" });
+    cachedTls = { key: fs.readFileSync(`${dir}/k.pem`), cert: fs.readFileSync(`${dir}/c.pem`) };
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return cachedTls;
+}
 // half by 503, half by cutting the body mid-stream). Logs every POST /crash body it forwards.
 async function proxy(target, { tls = false, flaky = 0 } = {}) {
   const port = await freePort(), beacons = [], stat = { fail: 0, disc: 0 };
@@ -68,10 +81,7 @@ async function proxy(target, { tls = false, flaky = 0 } = {}) {
   };
   let server;
   if (tls) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fce-tls-"));
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=f1champs.cc", "-days", "1",
-      "-keyout", `${dir}/k.pem`, "-out", `${dir}/c.pem`], { stdio: "ignore" });
-    server = https.createServer({ key: fs.readFileSync(`${dir}/k.pem`), cert: fs.readFileSync(`${dir}/c.pem`) }, handler);
+    server = https.createServer(getTlsCert(), handler);
   } else server = http.createServer(handler);
   await new Promise((r) => server.listen(port, "127.0.0.1", r));
   return { port, beacons, stat, close: () => server.close() };
@@ -102,7 +112,12 @@ function track(page, rec, tag = "") {
 }
 async function shot(page, name) {
   const f = `${OUT}/${name}.png`;
-  await page.screenshot({ path: f }).then(() => execFileSync("sips", ["-Z", "1000", f], { stdio: "ignore" }), (e) => console.log(`  [${name}] shot: ${e.message}`));
+  try {
+    await page.screenshot({ path: f });
+    await execFileAsync("sips", ["-Z", "1000", f]);
+  } catch (e) {
+    console.log(`  [${name}] shot: ${e.message}`);
+  }
 }
 async function browser(rec, args = [], dir) {
   dir ||= fs.mkdtempSync(path.join(os.tmpdir(), "fce-break-"));
@@ -167,14 +182,16 @@ S.race_outage = async (rec) => {
   rec.servers.push(srv);
   const page = await (await browser(rec)).newPage(); track(page, rec);
   const st = qaState(), disc = [];
-  const { offers, press, quiet, pick, until: til } = driver(page, st, { outDir: OUT, name: "race_outage" });
-  watch(page, (_, t) => { qaConsole(st, t, () => {}); if (/FCE disc|EIO/.test(t)) disc.push(t.slice(0, 200)); }, (e) => rec.errors.push(String(e.message)));
+  const { offers, press, quiet, pick, until: til, sample } = driver(page, st, { outDir: OUT, name: "race_outage" });
+  rec.closers.push(() => clearInterval(sample));
+  watch(page, (_, t) => { qaConsole(st, t, (r, ex) => rec.console.push(`qa:${r} ${ex?.line || ""}`)); if (/FCE disc|EIO/.test(t)) disc.push(t.slice(0, 200)); }, (e) => rec.errors.push(String(e.message)));
   await page.goto(`${srv.base}?F1CE_QR_TRACK=silverstone&F1CE_TRACK_WARM=0&F1CE_LUA_LOG=1`);
-  await sleep(12000);
-  for (let i = 0; i < 40 && !offers()?.items.includes("LoadProfile"); i++) { if (i % 4 == 0) await press("Enter"); await sleep(1500); }
-  await pick("LoadProfile", 60); await sleep(2500); await press("z");
+  for (const end = Date.now() + 12000; Date.now() < end && !st.startScreen && !offers()?.items.includes("LoadProfile");) await sleep(100);
+  await sleep(200);
+  for (let i = 0; i < 40 && !offers()?.items.includes("LoadProfile"); i++) { if (i % 2 == 0) await press("Enter"); await sleep(500); }
+  await pick("LoadProfile", 60); await quiet(); await press("z");
   await til(() => offers()?.items.includes("SinglePlayer"), 120, "main");
-  await pick("SinglePlayer", 30); await pick("InstantRace", 30); await sleep(1500); await quiet();
+  await pick("SinglePlayer", 30); await pick("InstantRace", 30); await quiet();
   await stopServer(srv);
   const cdp = await page.createCDPSession();   // the browser's own view of it too: navigator.onLine false, 'offline' fires
   await cdp.send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
@@ -185,12 +202,23 @@ S.race_outage = async (rec) => {
   const down = await state(page); await shot(page, "race_outage_down");
   const dDown = disc.length;
   rec.servers.push(await devServer(srv.port));
-  await sleep(45000);
-  await press("z"); await sleep(15000);
+  // Event-driven recovery: wait for drive or up to 60 s (pressing z once #io-pill clears and screens settle) instead of blind 45 s + 15 s sleep
+  let lastZ = 0;
+  for (const end = Date.now() + 60000; Date.now() < end && !st.driveN;) {
+    const cur = await state(page).catch((e) => ({ err: String(e.message || e) }));
+    if (!cur.err && bad(cur)) break;
+    const ioOn = await page.evaluate(() => !!document.querySelector("#io-pill.on")).catch(() => false);
+    if (!ioOn && !st.driveN && Date.now() - lastZ > 3000 && Date.now() - st.lastScreenAt > 1000) {
+      lastZ = Date.now();
+      await press("z");
+    }
+    await sleep(250);
+  }
+  await sleep(300);
   const back = await state(page); await shot(page, "race_outage_back");
   fs.writeFileSync(`${OUT}/race_outage_disc.log`, disc.join("\n"));
   const menus = st.screens.slice(-3).map((x) => x.items.join("|")).join(" / ");
-  return { ok: !bad(down) && !bad(back) && /No connection/.test(pill), note: `down 30s pill '${(pill || '').slice(0, 70)}' '${down.title}' ${disc.slice(0, dDown).length} disc errors | back: '${back.title}' +${disc.length - dDown} | last menus: ${menus.slice(0, 160)}` };
+  return { ok: !bad(down) && !bad(back) && /No connection/.test(pill) && st.driveN > 0, note: `down 30s pill '${(pill || '').slice(0, 70)}' '${down.title}' ${disc.slice(0, dDown).length} disc errors | back: '${back.title}' driveN=${st.driveN} +${disc.length - dDown} | last menus: ${menus.slice(0, 160)}` };
 };
 S.flaky_net = async (rec, srv) => {
   const px = await proxy(srv, { flaky: 0.12 });
@@ -279,8 +307,13 @@ S.iphone = async (rec, srv) => {
   p.on("request", (r) => { if (/\.wasm|PS3_GAME|brc\//.test(r.url())) heavy++; });
   await p.emulate(puppeteer.KnownDevices["iPhone 13"]);
   await p.goto("https://f1champs.cc/");
-  await sleep(4000);
-  const gate = await p.evaluate(() => !!document.querySelector("#mob-gate.on")); await shot(p, "iphone");
+  let gate = false;
+  for (const end = Date.now() + 10000; Date.now() < end;) {
+    gate = await p.evaluate(() => !!document.querySelector("#mob-gate.on")).catch(() => false);
+    if (gate && px.beacons.length >= 1) break;
+    await sleep(100);
+  }
+  await shot(p, "iphone");
   const got = px.beacons.map((x) => JSON.parse(x));
   return { ok: gate && heavy === 0 && got.length === 1 && got[0].ev === "gate" && got[0].os === "iOS",
     note: `gate=${gate}, heavy requests=${heavy}, beacons: ${got.map((j) => `${j.ev}(${j.os}/${j.br})`).join(",")}` };
@@ -295,9 +328,14 @@ S.crash_beacon = async (rec, srv) => {
   await p.goto("https://f1champs.cc/");
   const s = await booted(p);
   await p.evaluate(() => window.dispatchEvent(new ErrorEvent("error", { message: "RuntimeError: memory access out of bounds (qa_break)" })));
-  await sleep(2500);
-  const c = await state(p); await shot(p, "crash_beacon");
-  await p.close(); await sleep(1000);
+  let c = await state(p);
+  for (const end = Date.now() + 10000; Date.now() < end;) {
+    c = await state(p);
+    if (/crashed/i.test(c.title) && px.beacons.some((x) => x.includes("fce-crash-1"))) break;
+    await sleep(100);
+  }
+  await shot(p, "crash_beacon");
+  await p.close(); await sleep(200);
   const got = px.beacons.map((x) => { try { return JSON.parse(x); } catch (e) { return { bad: x.slice(0, 80) }; } });
   const kinds = got.map((j) => j.format === "fce-crash-1" ? `crash(${j.state},${(j.tail || []).length} lines,${JSON.stringify(j).length}B)` : j.ev || "bad");
   fs.writeFileSync(`${OUT}/crash_beacon.json`, JSON.stringify(got, null, 1));
@@ -317,57 +355,68 @@ async function serverAbuse(srv) {
   };
   const beacon = (j) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(j) });
   const fun = { format: "fce-funnel-1", ev: "open", sid: "qa", v: "x", os: "macOS", image: "offline" };
-  // telemetry
-  await hit("crash: 10 MB body", "crash", { method: "POST", body: "x".repeat(10 << 20) }, [413]);
-  await hit("crash: chunked 1 MB no length", "crash", { method: "POST", body: new ReadableStream({ start(c) { for (let i = 0; i < 16; i++) c.enqueue(new Uint8Array(65536).fill(65)); c.close(); } }), duplex: "half" }, [411, 413]);
-  await hit("crash: not json", "crash", { method: "POST", body: "{" }, [400]);
-  await hit("crash: json null", "crash", { method: "POST", body: "null" }, [400]);
-  await hit("crash: array", "crash", { method: "POST", body: "[1,2]" }, [400]);
-  await hit("crash: typed garbage", "crash", beacon({ ...fun, os: { $gt: 1 }, image: 7, load_ms: "NaN", n: [1], sid: { a: 1 } }), [204, 400]);
-  await hit("crash: __proto__", "crash", { method: "POST", body: '{"format":"fce-funnel-1","ev":"open","__proto__":{"x":1}}' }, [204, 400]);
-  await hit("crash: unknown ev", "crash", beacon({ ...fun, ev: "pwn" }), [400]);
-  await hit("crash: GET", "crash", {}, [404, 405]);
-  const flood = await Promise.all(Array.from({ length: 300 }, () => fetch(B + "crash", beacon(fun)).then((x) => x.status, () => 0)));
+  // Independent telemetry, range, path, no-leak, method, and room HTTP checks run concurrently.
+  const ranges = [["bytes=0-0", [206]], ["bytes=-1", [206]], ["bytes=999999999999-", [416]], ["bytes=5-1", [200, 416]], ["bytes=0-1,4-5", [200, 206, 416]],
+    ["bytes=abc", [200, 416]], ["bytes=-0", [200, 416]], ["bytes=99999999999999999999-", [200, 416]], ["bytes=0-99999999999999999999", [200, 206, 416]], ["items=0-1", [200, 416]]];
+  const fuzzPaths = ["%2e%2e/%2e%2e/etc/passwd", "..%2f..%2fwrangler.jsonc", "PS3_GAME/..%2f..%2f..%2fdeploy/worker.mjs", "%00", "a".repeat(8000), "%ff%fe", "PS3_GAME/USRDIR/%2e%2e/%2e%2e/%2e%2e/index.html", "index.html%00.png", ".git/config", "deploy/wrangler.jsonc"];
+  const leakPaths = ["..%2f..%2fwrangler.jsonc", ".git/config", "deploy/wrangler.jsonc", "%2e%2e/%2e%2e/etc/passwd"];
+  const methods = ["PUT", "DELETE", "PATCH", "PROPFIND"];
+  await Promise.all([
+    hit("crash: 10 MB body", "crash", { method: "POST", body: "x".repeat(10 << 20) }, [413]),
+    hit("crash: chunked 1 MB no length", "crash", { method: "POST", body: new ReadableStream({ start(c) { for (let i = 0; i < 16; i++) c.enqueue(new Uint8Array(65536).fill(65)); c.close(); } }), duplex: "half" }, [411, 413]),
+    hit("crash: not json", "crash", { method: "POST", body: "{" }, [400]),
+    hit("crash: json null", "crash", { method: "POST", body: "null" }, [400]),
+    hit("crash: array", "crash", { method: "POST", body: "[1,2]" }, [400]),
+    hit("crash: typed garbage", "crash", beacon({ ...fun, os: { $gt: 1 }, image: 7, load_ms: "NaN", n: [1], sid: { a: 1 } }), [204, 400]),
+    hit("crash: __proto__", "crash", { method: "POST", body: '{"format":"fce-funnel-1","ev":"open","__proto__":{"x":1}}' }, [204, 400]),
+    hit("crash: unknown ev", "crash", beacon({ ...fun, ev: "pwn" }), [400]),
+    hit("crash: GET", "crash", {}, [404, 405]),
+    ...ranges.map(([rg, want]) => hit(`range ${rg}`, "data_manifest.json", { headers: { range: rg } }, want)),
+    ...fuzzPaths.map((u) => hit(`path /${u.slice(0, 40)}`, u, {}, null)),
+    ...leakPaths.map(async (u) => {
+      const r = await fetch(B + u).then((x) => x.status);
+      out.push({ name: `no leak /${u}`, ok: r === 404 || r === 400, note: String(r) });
+    }),
+    ...methods.map((m) => hit(`method ${m} /`, "", { method: m }, null)),
+    hit("claim: garbage", "rooms/claim", { method: "POST", body: "{{{{" }, null),
+    hit("claim: 1 MB", "rooms/claim", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "gp", track: "x".repeat(1 << 20) }) }, null),
+    hit("claim: types", "rooms/claim", beacon({ kind: { a: 1 }, track: [1], id: 5, token: null }), null),
+    hit("room info: odd id", "room/%00%ff/info", {}, null),
+    hit("room: plain GET", "room/fuzz", {}, [426]),
+  ]);
+  const [flood, ws] = await Promise.all([
+    Promise.all(Array.from({ length: 300 }, () => fetch(B + "crash", beacon(fun)).then((x) => x.status, () => 0))),
+    new Promise((res) => {
+      const w = new WebSocket(B.replace("http", "ws") + "room/fuzzroom");
+      w.binaryType = "arraybuffer";
+      let closed = null, sent = false, done = false;
+      let postSendTimer = null;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (postSendTimer) clearTimeout(postSendTimer);
+        if (w.readyState === 0 || w.readyState === 1) w.close();
+        res({ sent, closed });
+      };
+      w.onclose = (e) => { closed = `${e.code}`; finish(); };
+      w.onerror = () => { closed ||= "error"; };
+      w.onopen = () => {
+        for (let i = 0; i < 3000; i++) {
+          const n = [0, 1, 4, 5, 64, 65, 9000, 70000][i % 8];
+          const a = new Uint8Array(n); for (let j = 0; j < n; j += 97) a[j] = (i * 31 + j) & 255;
+          if (w.readyState !== 1) break;
+          w.send(i % 11 === 0 ? "not binary " + i : a);
+        }
+        sent = true;
+        if (closed) finish();
+        else postSendTimer = setTimeout(finish, 1500);
+      };
+      const timer = setTimeout(finish, 15000);
+    }),
+  ]);
   const fc = flood.reduce((m, s) => (m[s] = (m[s] || 0) + 1, m), {});
   out.push({ name: "crash: 300-beacon flood", ok: flood.every((s) => s > 0 && s < 500), note: JSON.stringify(fc) });
-  // ranges
-  for (const [rg, want] of [["bytes=0-0", [206]], ["bytes=-1", [206]], ["bytes=999999999999-", [416]], ["bytes=5-1", [200, 416]], ["bytes=0-1,4-5", [200, 206, 416]],
-    ["bytes=abc", [200, 416]], ["bytes=-0", [200, 416]], ["bytes=99999999999999999999-", [200, 416]], ["bytes=0-99999999999999999999", [200, 206, 416]], ["items=0-1", [200, 416]]])
-    await hit(`range ${rg}`, "data_manifest.json", { headers: { range: rg } }, want);
-  // paths
-  for (const u of ["%2e%2e/%2e%2e/etc/passwd", "..%2f..%2fwrangler.jsonc", "PS3_GAME/..%2f..%2f..%2fdeploy/worker.mjs", "%00", "a".repeat(8000), "%ff%fe", "PS3_GAME/USRDIR/%2e%2e/%2e%2e/%2e%2e/index.html", "index.html%00.png", ".git/config", "deploy/wrangler.jsonc"])
-    await hit(`path /${u.slice(0, 40)}`, u, {}, null);
-  for (const u of ["..%2f..%2fwrangler.jsonc", ".git/config", "deploy/wrangler.jsonc", "%2e%2e/%2e%2e/etc/passwd"]) {
-    const r = await fetch(B + u).then((x) => x.status);
-    out.push({ name: `no leak /${u}`, ok: r === 404 || r === 400, note: String(r) });
-  }
-  for (const m of ["PUT", "DELETE", "PATCH", "PROPFIND"]) await hit(`method ${m} /`, "", { method: m }, null);
-  // rooms
-  await hit("claim: garbage", "rooms/claim", { method: "POST", body: "{{{{" }, null);
-  await hit("claim: 1 MB", "rooms/claim", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "gp", track: "x".repeat(1 << 20) }) }, null);
-  await hit("claim: types", "rooms/claim", beacon({ kind: { a: 1 }, track: [1], id: 5, token: null }), null);
-  await hit("room info: odd id", "room/%00%ff/info", {}, null);
-  await hit("room: plain GET", "room/fuzz", {}, [426]);
-  // websocket garbage + flood
-  const ws = await new Promise((res) => {
-    const w = new WebSocket(B.replace("http", "ws") + "room/fuzzroom");
-    w.binaryType = "arraybuffer";
-    let closed = null;
-    w.onclose = (e) => { closed = `${e.code}`; };
-    w.onerror = () => { closed ||= "error"; };
-    w.onopen = async () => {
-      for (let i = 0; i < 3000; i++) {
-        const n = [0, 1, 4, 5, 64, 65, 9000, 70000][i % 8];
-        const a = new Uint8Array(n); for (let j = 0; j < n; j += 97) a[j] = (i * 31 + j) & 255;
-        if (w.readyState !== 1) break;
-        w.send(i % 11 === 0 ? "not binary " + i : a);
-      }
-      await sleep(1500);
-      res({ sent: true, closed });
-      w.close();
-    };
-    setTimeout(() => res({ sent: false, closed }), 15000);
-  });
   out.push({ name: "ws: 3000 garbage frames /room/fuzzroom", ok: ws.sent || !!ws.closed, note: JSON.stringify(ws) });
   const alive = await fetch(B + "rooms").then((x) => x.status, (e) => String(e));
   const info = await fetch(B + "room/fuzzroom/info").then(async (x) => `${x.status} ${(await x.text()).slice(0, 80)}`, (e) => String(e));
@@ -380,8 +429,11 @@ async function serverAbuse(srv) {
 // ---- run ----
 const shared = await devServer();
 const results = [];
-const names = Object.keys(S).filter((n) => !only || only.test(n));
-const LANES = +(process.env.LANES || 3);
+// Longest-Processing-Time-First (LPT) order so multi-minute scenarios start immediately instead of trailing the queue.
+const LPT = ["race_outage", "reload_storm", "mash", "frozen_tab", "two_tabs", "kill_midload", "flaky_net", "quota_20mb", "storage_blocked", "crash_beacon", "baseline", "no_webgl", "iphone"];
+const names = Object.keys(S).filter((n) => !only || only.test(n))
+  .sort((a, b) => (LPT.indexOf(a) + 1 || 99) - (LPT.indexOf(b) + 1 || 99));
+const LANES = +(process.env.LANES || 2);
 async function runOne(name) {
   const rec = { errors: [], console: [], browsers: [], servers: [], closers: [], dirs: [] }, t = Date.now();
   let r;

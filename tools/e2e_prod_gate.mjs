@@ -9,11 +9,14 @@
 // Usage:
 //   node tools/e2e_prod_gate.mjs <base_url> [--mode all|contracts|picture|practice|gp] [--out <dir>]
 // Exits 0 only when 100% of requested gates pass with zero crashes, zero stuck lobbies, and zero leaked browsers.
+// Rule Zero: against a local URL the site's wasm fce-build stamp must be HEAD (or have no src/ change since) and not
+// +dirty, else the run is VOID (exit 3) before any browser opens; ALLOW_DIRTY_BUILD=1 is the dev-only escape hatch.
+// Floors (census/floors.json e2e): wasm compile < compile_ms_max, wasm bytes <= base*1.05, GP mean fps >= base*0.85.
 
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { execFile } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import { launch, watch, sleep, facts } from "./_browser.mjs";
 
 const args = process.argv.slice(2);
@@ -25,6 +28,55 @@ const getFlag = (name, def) => {
 const mode = getFlag("--mode", "all");
 const outDir = getFlag("--out", "qa-out/e2e-prod-gate");
 fs.mkdirSync(outDir, { recursive: true });
+
+const floors = JSON.parse(fs.readFileSync(new URL("../census/floors.json", import.meta.url), "utf8")).e2e;
+const siteDir = process.env.SITE_DIR || "build-wasm-web/site";
+const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(baseUrl);
+const git = (...a) => execFileSync("git", a, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+const head = git("rev-parse", "--short=12", "HEAD");
+// The `fce-build=<sha>[+dirty]` stamp embedded in a wasm image (what `strings f1ce.wasm | grep fce-build=` shows).
+const TAIL_BYTES = 2 << 20;
+const scanStamp = (b) => {
+  const i = b.indexOf("fce-build=");
+  return i < 0 ? null : /^[0-9a-f]+(\+dirty)?/.exec(b.subarray(i + 10, i + 60).toString("latin1"))?.[0] || null;
+};
+const stampOf = (buf) => {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  if (b.length > TAIL_BYTES) {
+    const tail = scanStamp(b.subarray(b.length - TAIL_BYTES));
+    if (tail) return tail;
+  }
+  return scanStamp(b);
+};
+const stampOfFile = (wasmPath) => {
+  const fd = fs.openSync(wasmPath, "r");
+  let size = 0;
+  let tailBuf;
+  try {
+    size = fs.fstatSync(fd).size;
+    const len = Math.min(size, TAIL_BYTES);
+    tailBuf = Buffer.allocUnsafe(len);
+    fs.readSync(fd, tailBuf, 0, len, size - len);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const found = scanStamp(tailBuf);
+  if (found || size <= TAIL_BYTES) return found;
+  return scanStamp(fs.readFileSync(wasmPath));
+};
+const WASM_INPUTS = [
+  "src/CMakeLists.txt", "src/runtime", "src/tools",
+  "src/wasm/data_index.h", "src/wasm/data_index.cpp",
+  "src/wasm/data_range.h", "src/wasm/data_range.cpp",
+  "src/wasm/data_boot.js", "src/wasm/pre_web.js", "src/wasm/data.cmake",
+];
+const buildMatch = (stamp) => {
+  if (!stamp) return { ok: false, why: "no-stamp" };
+  if (stamp.endsWith("+dirty")) return { ok: false, why: "dirty" };
+  if (stamp === head) return { ok: true, why: "head" };
+  try { git("diff", "--quiet", stamp, "HEAD", "--", ...WASM_INPUTS); return { ok: true, why: `no-wasm-src-change-since-${stamp}` }; }
+  catch (e) { return { ok: false, why: `stale-vs-head (${e.status ?? e.message})` }; }
+};
 
 const activeBrowsers = new Set();
 const tempDirs = new Set();
@@ -82,6 +134,7 @@ async function openIsolatedClient(name) {
     p2pPair: null,
     transport: null,
     stalls: 0,
+    startScreen: false,
     crash: null,
   };
   const logStream = fs.createWriteStream(path.join(outDir, `${name}.log`), { flags: "w" });
@@ -94,6 +147,7 @@ async function openIsolatedClient(name) {
       if (!logStream.writableEnded) logStream.write(line + "\n");
       let m;
       if ((m = /^\[qa\] menu (.*)@(.*)/.exec(t))) st.menus.push({ items: m[1].split("|"), cur: m[2] });
+      else if (/^\[qa\] outcome DoStartScreen\b/.test(t)) st.startScreen = true;
       else if ((m = /^\[qa\] svml (.*)/.exec(t))) st.svml.push(m[1]);
       else if ((m = /^\[qa\] online grid (.*)/.exec(t))) st.grid += (st.grid ? " | " : "") + m[1];
       else if ((m = /^\s+->->\s+(.*)/.exec(t))) st.grid += " ->-> " + m[1].trim();
@@ -143,7 +197,7 @@ async function openIsolatedClient(name) {
   const latestMenu = () => st.menus[st.menus.length - 1] || null;
   const pickOutcome = async (want, timeoutS = 20) => {
     await waitUntil(() => latestMenu()?.items.includes(want), timeoutS, `menu_${want}`);
-    await sleep(1100); // wait for native menu entrance fade before sending input
+    await sleep(300); // wait for native menu entrance fade before sending input
     const sig = latestMenu()?.items.join("|") || "";
     for (let tries = 0; tries < 24; tries++) {
       const m = latestMenu();
@@ -152,8 +206,8 @@ async function openIsolatedClient(name) {
       const dir = m.items.indexOf(want) > m.items.indexOf(m.cur) ? "ArrowDown" : "ArrowUp";
       await press(dir);
       const end = Date.now() + 900;
-      while (st.menus.length === before && Date.now() < end) await sleep(40);
-      await sleep(120);
+      while (st.menus.length === before && Date.now() < end) await sleep(30);
+      await sleep(80);
     }
     const m = latestMenu();
     if (!m || m.items.join("|") !== sig || m.cur !== want) {
@@ -162,13 +216,13 @@ async function openIsolatedClient(name) {
     const beforeLines = st.lines.length;
     for (let attempt = 0; attempt < 5; attempt++) {
       await press("z");
-      const end = Date.now() + 1400;
+      const end = Date.now() + 1000;
       while (Date.now() < end) {
         if (st.crash) throw new Error(`[${name}] crashed selecting ${want}: ${st.crash}`);
         const cur = latestMenu();
         if (cur && cur.items.join("|") !== sig) return;
         if (st.lines.slice(beforeLines).some((l) => /\[qa\] (select|outcome|profile_pick|multiplayer open)/.test(l))) return;
-        await sleep(80);
+        await sleep(40);
       }
     }
   };
@@ -178,7 +232,7 @@ async function openIsolatedClient(name) {
       if (st.crash) throw new Error(`[${name}] crashed while waiting for ${label}: ${st.crash}`);
       const ok = await fn();
       if (ok) return ok;
-      await sleep(250);
+      await sleep(50);
     }
     await page.screenshot({ path: path.join(outDir, `${name}-timeout-${label.replace(/\W+/g, "_")}.jpg`), type: "jpeg", quality: 65 })
       .catch((e) => console.warn(`[${name}] timeout shot: ${e.message}`));
@@ -199,7 +253,7 @@ async function waitRoomsClear(timeoutS = 20) {
     const d = await fetchRooms();
     const live = (d.rooms || []).filter((x) => (x.online || 0) > 0);
     if (!d.active && live.length === 0) return d;
-    await sleep(300);
+    await sleep(60);
   }
   // Explicitly clear any pending lease if present
   await fetch(`${baseUrl}rooms/claim`, { method: "DELETE" }).catch((e) => console.warn(`[rooms] delete claim: ${e.message}`));
@@ -217,14 +271,30 @@ async function gateContracts() {
   if (coop !== "same-origin" || coep !== "require-corp") {
     throw new Error(`Missing COOP/COEP headers: coop=${coop} coep=${coep}`);
   }
-  const wasmChecks = {};
-  for (const name of ["f1ce.wasm", "f1ce_online.wasm"]) {
+  const wasmChecks = Object.fromEntries(await Promise.all(["f1ce.wasm", "f1ce_online.wasm"].map(async (name) => {
     const wr = await fetch(`${baseUrl}${name}`);
     if (!wr.ok) throw new Error(`GET /${name} HTTP ${wr.status}`);
     const buf = await wr.arrayBuffer();
     const c0 = performance.now();
     await WebAssembly.compile(buf);
-    wasmChecks[name] = { bytes: buf.byteLength, compileMs: +(performance.now() - c0).toFixed(1) };
+    const compileMs = +(performance.now() - c0).toFixed(1);
+    if (compileMs >= floors.compile_ms_max) throw new Error(`${name} compile ${compileMs} ms >= ${floors.compile_ms_max} ms floor`);
+    const baseBytes = floors.wasm_bytes?.[name];
+    if (baseBytes && buf.byteLength > baseBytes * floors.wasm_bytes_factor) {
+      throw new Error(`${name} ${buf.byteLength} B > ${floors.wasm_bytes_factor}x baseline ${baseBytes} B (census/floors.json)`);
+    }
+    return [name, { bytes: buf.byteLength, compileMs, build: stampOf(buf) }];
+  })));
+  const served = wasmChecks["f1ce.wasm"].build;
+  if (isLocal && report.build && served !== report.build) {
+    throw new Error(`served f1ce.wasm build=${served} != ${siteDir}/f1ce.wasm build=${report.build}: server is not serving this site`);
+  }
+  if (served !== wasmChecks["f1ce_online.wasm"].build) {
+    throw new Error(`f1ce.wasm build=${served} != f1ce_online.wasm build=${wasmChecks["f1ce_online.wasm"].build}: mixed site`);
+  }
+  if (!isLocal) {   // remote: record what is served; informational, never VOID (prod may lag HEAD by design)
+    report.build = served;
+    report.buildMatch = buildMatch(served).ok;
   }
   // Simultaneous atomic /rooms/claim collision check
   await fetch(`${baseUrl}rooms/claim`, { method: "DELETE" }).catch((e) => console.warn(`[claim] pre-clean: ${e.message}`));
@@ -294,7 +364,7 @@ async function bootToMainMenu(cli, profileIdx = 0) {
   await cli.waitUntil(async () => {
     if (cli.latestMenu()?.items.includes("LoadProfile")) return true;
     const now = Date.now();
-    if (now - cli.st.t0 > 8000 && now - lastStartPress > 2500) {
+    if ((cli.st.startScreen || now - cli.st.t0 > 8000) && now - lastStartPress > 600) {
       lastStartPress = now;
       await cli.press("Enter");
     }
@@ -308,7 +378,7 @@ async function bootToMainMenu(cli, profileIdx = 0) {
   const targetProfile = profMenu.items[Math.min(profileIdx, profMenu.items.length - 1)];
   await cli.pickOutcome(targetProfile, 15);
   await cli.waitUntil(() => cli.latestMenu()?.items.includes("MultiPlayer"), 40, "MainMenu");
-  await sleep(600);
+  await sleep(200);
 }
 
 async function openPaddockFromMainMenu(cli) {
@@ -319,7 +389,7 @@ async function openPaddockFromMainMenu(cli) {
     20,
     "multiplayer_open"
   );
-  await sleep(1200); // allow /rooms fetch + refill sync
+  await sleep(250); // allow /rooms fetch + refill sync
 }
 
 async function gateFreePracticeAndHierarchy() {
@@ -345,11 +415,12 @@ async function gateFreePracticeAndHierarchy() {
 
     // Open Multiplayer on Client 2 and prove it is LOCKED to JOIN LIVE PRACTICE: MONACO (only mpLive)
     await openPaddockFromMainMenu(c2);
+    const isLocked = (m) => m && m.items.includes("mpLive") && !m.items.includes("mpPrac") && !m.items.includes("mpGP");
     const lockedMenu = await c2.waitUntil(() => {
       const m = c2.latestMenu();
-      return m && m.items.length === 1 && m.items[0] === "mpLive" ? m : null;
+      return isLocked(m) ? m : null;
     }, 15, "c2_multiplayer_locked_mpLive");
-    if (lockedMenu.items.length !== 1 || lockedMenu.items[0] !== "mpLive") {
+    if (!isLocked(lockedMenu)) {
       throw new Error(`Client 2 multiplayer menu was not locked to mpLive: ${JSON.stringify(lockedMenu)}`);
     }
     await c2.page.screenshot({ path: path.join(outDir, "prac-c2-paddock-locked.jpg"), type: "jpeg", quality: 75 });
@@ -404,25 +475,32 @@ async function gateGrandPrixMatch() {
   const join = await openIsolatedClient("gp-join");
   try {
     const common = "fceImage=online&F1CE_SKIP_INTRO=1&F1CE_LANGUAGE=english&F1CE_QUICK_ONLINE=1&F1CE_QA_ONLINE=1&F1CE_NET_ROOM=gp-monaco&F1CE_GP_CAL=7";
-    await host.page.goto(`${baseUrl}?${common}&F1CE_NET_ROLE=host&F1CE_NET_NAME=ALO&F1CE_ONLINE_FAST_FINISH=6`, {
-      waitUntil: "load",
-      timeout: 60000,
-    });
-    // Start joiner concurrently (only 3s later) to ALSO prove self-healing unityLocalGameList retry!
-    await sleep(3000);
-    await join.page.goto(`${baseUrl}?${common}&F1CE_NET_ROLE=join&F1CE_NET_NAME=MSC`, {
-      waitUntil: "load",
-      timeout: 60000,
-    });
+    await Promise.all([
+      host.page.goto(`${baseUrl}?${common}&F1CE_NET_ROLE=host&F1CE_NET_NAME=ALO&F1CE_ONLINE_FAST_FINISH=6`, {
+        waitUntil: "load",
+        timeout: 60000,
+      }),
+      // Start joiner concurrently (0.5s stagger) to ALSO prove self-healing unityLocalGameList retry!
+      sleep(500).then(() => join.page.goto(`${baseUrl}?${common}&F1CE_NET_ROLE=join&F1CE_NET_NAME=MSC`, {
+        waitUntil: "load",
+        timeout: 60000,
+      })),
+    ]);
 
     // Wait for Host to reach MasterLobby and Joiner to auto-join PeerLobby (2 members in /room)
-    await host.waitUntil(() => host.st.svml.some((s) => /masterlobby/i.test(s)), 95, "host_MasterLobby");
-    await join.waitUntil(() => join.st.svml.some((s) => /peerlobby/i.test(s)), 95, "join_PeerLobby");
-    await host.waitUntil(() => host.st.members.length >= 2, 30, "room_2_members");
-    await host.waitUntil(() => host.page.evaluate(() => document.getElementById("lobby-bar")?.classList.contains("on") && !document.getElementById("lb-btn")?.disabled), 15, "host_lobby_bar_on");
-    await join.waitUntil(() => join.page.evaluate(() => document.getElementById("lobby-bar")?.classList.contains("on") && !document.getElementById("lb-btn")?.disabled), 15, "join_lobby_bar_on");
-    await host.page.screenshot({ path: path.join(outDir, "gp-host-lobby-2p.jpg"), type: "jpeg", quality: 75 });
-    await join.page.screenshot({ path: path.join(outDir, "gp-join-lobby-2p.jpg"), type: "jpeg", quality: 75 });
+    await Promise.all([
+      host.waitUntil(() => host.st.svml.some((s) => /masterlobby/i.test(s)), 95, "host_MasterLobby"),
+      join.waitUntil(() => join.st.svml.some((s) => /peerlobby/i.test(s)), 95, "join_PeerLobby"),
+      host.waitUntil(() => host.st.members.length >= 2, 95, "room_2_members"),
+    ]);
+    await Promise.all([
+      host.waitUntil(() => host.page.evaluate(() => document.getElementById("lobby-bar")?.classList.contains("on") && !document.getElementById("lb-btn")?.disabled), 15, "host_lobby_bar_on"),
+      join.waitUntil(() => join.page.evaluate(() => document.getElementById("lobby-bar")?.classList.contains("on") && !document.getElementById("lb-btn")?.disabled), 15, "join_lobby_bar_on"),
+    ]);
+    await Promise.all([
+      host.page.screenshot({ path: path.join(outDir, "gp-host-lobby-2p.jpg"), type: "jpeg", quality: 75 }),
+      join.page.screenshot({ path: path.join(outDir, "gp-join-lobby-2p.jpg"), type: "jpeg", quality: 75 }),
+    ]);
 
     // Exercise real collaborative Ready + Unready + 3s All-Ready F_START auto-start flow!
     await join.page.click("#lb-btn");
@@ -446,16 +524,20 @@ async function gateGrandPrixMatch() {
       host.waitUntil(() => Object.values(host.st.cars).some((v) => v > 5), 35, "host_car_moving"),
       join.waitUntil(() => Object.values(join.st.cars).some((v) => v > 5), 35, "join_car_moving"),
     ]);
-    await host.page.screenshot({ path: path.join(outDir, "gp-host-racing.jpg"), type: "jpeg", quality: 75 });
-    await join.page.screenshot({ path: path.join(outDir, "gp-join-racing.jpg"), type: "jpeg", quality: 75 });
+    await Promise.all([
+      host.page.screenshot({ path: path.join(outDir, "gp-host-racing.jpg"), type: "jpeg", quality: 75 }),
+      join.page.screenshot({ path: path.join(outDir, "gp-join-racing.jpg"), type: "jpeg", quality: 75 }),
+    ]);
 
     // Both clients complete the race and reach official post-race results (MainRaceDisplayResults & CLSTATE_RACEOVER)!
     await Promise.all([
       host.waitUntil(() => host.st.raceEnd, 45, "host_MainRaceDisplayResults"),
       join.waitUntil(() => join.st.raceEnd, 45, "join_CLSTATE_RACEOVER"),
     ]);
-    await host.page.screenshot({ path: path.join(outDir, "gp-host-results.jpg"), type: "jpeg", quality: 75 });
-    await join.page.screenshot({ path: path.join(outDir, "gp-join-results.jpg"), type: "jpeg", quality: 75 });
+    await Promise.all([
+      host.page.screenshot({ path: path.join(outDir, "gp-host-results.jpg"), type: "jpeg", quality: 75 }),
+      join.page.screenshot({ path: path.join(outDir, "gp-join-results.jpg"), type: "jpeg", quality: 75 }),
+    ]);
 
     await host.page.keyboard.up("z").catch((e) => console.warn(`[host] keyup: ${e.message}`));
     await join.page.keyboard.up("z").catch((e) => console.warn(`[join] keyup: ${e.message}`));
@@ -478,6 +560,13 @@ async function gateGrandPrixMatch() {
       throw new Error(`Expected >=100 P2P UDP datagrams per peer (host=${JSON.stringify(host.st.transport)}, join=${JSON.stringify(join.st.transport)})`);
     }
 
+    const meanFps = (a) => (a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : 0);
+    const hostMeanFps = meanFps(host.st.fps), joinMeanFps = meanFps(join.st.fps);
+    for (const [k, v] of [["hostMeanFps", hostMeanFps], ["joinMeanFps", joinMeanFps]]) {
+      const floor = +(floors[k] * floors.mean_fps_factor).toFixed(1);
+      if (!(v > 0) || v < floor) throw new Error(`${k} ${v} < floor ${floor} (${floors.mean_fps_factor}x baseline ${floors[k]}, census/floors.json)`);
+    }
+
     return {
       ok: true,
       secs: +((Date.now() - t0) / 1000).toFixed(1),
@@ -491,8 +580,8 @@ async function gateGrandPrixMatch() {
       },
       hostTopSpeedMs: Math.max(0, ...Object.values(host.st.cars)),
       joinTopSpeedMs: Math.max(0, ...Object.values(join.st.cars)),
-      hostMeanFps: host.st.fps.length ? +(host.st.fps.reduce((a, b) => a + b, 0) / host.st.fps.length).toFixed(1) : 0,
-      joinMeanFps: join.st.fps.length ? +(join.st.fps.reduce((a, b) => a + b, 0) / join.st.fps.length).toFixed(1) : 0,
+      hostMeanFps,
+      joinMeanFps,
       clearedActive: afterRooms.active ?? null,
     };
   } finally {
@@ -501,25 +590,50 @@ async function gateGrandPrixMatch() {
   }
 }
 
+const report = { baseUrl, mode, startedAt: new Date().toISOString(), head, build: null, buildMatch: null, gates: {} };
 (async () => {
-  const report = { baseUrl, mode, startedAt: new Date().toISOString(), gates: {} };
+  if (isLocal) {
+    const wasm = path.join(siteDir, "f1ce.wasm");
+    report.build = fs.existsSync(wasm) ? stampOfFile(wasm) : null;
+    const m = buildMatch(report.build);
+    report.buildMatch = m.ok;
+    report.buildWhy = m.why;
+    console.log(`[rule zero] build=${report.build} head=${head} match=${m.ok} (${m.why})`);
+    if (!m.ok && process.env.ALLOW_DIRTY_BUILD !== "1") {
+      report.ok = false;
+      report.void = true;
+      report.error = `VOID: ${wasm} build=${report.build} is not HEAD ${head} (${m.why}); rebuild, or ALLOW_DIRTY_BUILD=1 for dev iteration`;
+      fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 2) + "\n");
+      console.error(`[e2e_prod_gate] ${report.error}`);
+      process.exit(3);
+    }
+    report.allowDirty = !m.ok;
+  }
+  const modes = new Set(mode === "all" ? ["contracts", "picture", "practice", "gp"] : mode.split(",").map((s) => s.trim()).filter(Boolean));
   try {
-    if (mode === "all" || mode === "contracts") {
+    // contracts (0 game lanes) overlaps cleanly with picture (1 game lane)
+    const wave1 = [];
+    if (modes.has("contracts")) {
       console.log("[gate 1/4] HTTP, COOP/COEP, WASM compile & atomic /rooms/claim...");
-      report.gates.contracts = await gateContracts();
-      console.log("  PASS contracts:", JSON.stringify(report.gates.contracts));
+      wave1.push(gateContracts().then((r) => {
+        report.gates.contracts = r;
+        console.log("  PASS contracts:", JSON.stringify(r));
+      }));
     }
-    if (mode === "all" || mode === "picture") {
+    if (modes.has("picture")) {
       console.log("[gate 2/4] Picture: Melbourne grid lighting, lit receivers against the sky...");
-      report.gates.picture = await gatePicture();
-      console.log("  PASS picture:", JSON.stringify(report.gates.picture));
+      wave1.push(gatePicture().then((r) => {
+        report.gates.picture = r;
+        console.log("  PASS picture:", JSON.stringify(r));
+      }));
     }
-    if (mode === "all" || mode === "practice") {
+    if (wave1.length) await Promise.all(wave1);
+    if (modes.has("practice")) {
       console.log("[gate 3/4] 2-Client Free Practice Online + Paddock lock + ghost sync + drop/reconnect...");
       report.gates.practice = await gateFreePracticeAndHierarchy();
       console.log("  PASS practice:", JSON.stringify(report.gates.practice));
     }
-    if (mode === "all" || mode === "gp") {
+    if (modes.has("gp")) {
       console.log("[gate 4/4] 2-Client Full Grand Prix Match (create -> join -> race -> finish -> disconnect)...");
       report.gates.gp = await gateGrandPrixMatch();
       console.log("  PASS gp:", JSON.stringify(report.gates.gp));

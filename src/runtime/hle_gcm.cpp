@@ -25,12 +25,18 @@ void futex_wake_all(std::atomic<u32>* a);
 std::string profile_main_between(u64 t0, u64 t1);   // core.cpp
 bool shake_filter_on();   // hle_physics.cpp
 void log_thread_cpu();    // core.cpp
-u64 g_rsx_idle_us = 0;   // profiling: time the FIFO reader waited for the PPU (read by rsx_gl.cpp)
+std::atomic<u64> g_rsx_idle_us{0};   // profiling: time the FIFO reader waited for the PPU (read by rsx_gl.cpp)
 
 void place_thread(int kind);      // core.cpp
 void profile_register_thread();   // core.cpp (host profiler)
 
 extern u32 g_ticks_per_frame_ea;
+
+void frontend_turbo_begin();   // hle_frontend.cpp: the boot's fast guest clock until the start screen (F1CE_BOOT_TURBO)
+void frontend_turbo_end(const char* why);
+bool frontend_turbo_fast();
+extern std::atomic<bool> g_boot_visible;
+void fs_boot_visible();   // fs.cpp: start the prefetches the boot deferred to its first picture
 
 namespace {
 constexpr u32 LOCAL_SIZE = 0x0F900000;
@@ -282,6 +288,7 @@ void pace_ticks() {
 }
 
 // cores in use by the whole process, averaged over 5 s: what the game costs in power, whatever the frame rate
+std::atomic<u64> g_flushes{0}, g_acquires{0}, g_acquires_fast{0};   // (parser thread; read by the 5 s "rq:" line)
 void log_cpu_use() {
     static u64 window = time_usec(), last_cpu = process_cpu_usec(), flips = 0;
     flips++;
@@ -289,6 +296,22 @@ void log_cpu_use() {
     if (now - window < 5000000) return;
     u64 cpu = process_cpu_usec();
     LOG_I("cpu: %.2f cores at %.1f fps", (double)(cpu - last_cpu) / (now - window), flips * 1e6 / (now - window));
+    {   // the parser / renderer overlap: parser waits for the renderer (drains), semaphore waits, renderer idle
+        static u64 dr0 = 0, tdr0 = 0, sem0 = 0, rid0 = 0, fl0 = 0, aq0 = 0, aqf0 = 0;
+        const u64 dr = rsx::g_fe.drains.load(std::memory_order_relaxed);
+        const u64 tdr = rsx::g_fe.t_drain.load(std::memory_order_relaxed);
+        const u64 sem = rsx::g_fe.t_sem.load(std::memory_order_relaxed);
+        const u64 rid = rsx::g_fe.t_render_idle.load(std::memory_order_relaxed);
+        const u64 fl = g_flushes.load(std::memory_order_relaxed);
+        const u64 aq = g_acquires.load(std::memory_order_relaxed);
+        const u64 aqf = g_acquires_fast.load(std::memory_order_relaxed);
+        const double s = (now - window) / 1e6, fr = flips ? (double)flips : 1;
+        LOG_I("rq: drains %.0f/s (%.2f ms/f), flushes %.0f/s, acquires %.0f/s (%.0f%% satisfied at once), sem %.2f ms/f, render idle %.0f%%",
+              (dr - dr0) / s, (tdr - tdr0) / 1e3 / fr, (fl - fl0) / s, (aq - aq0) / s,
+              aq - aq0 ? 100.0 * (aqf - aqf0) / (aq - aq0) : 0.0, (sem - sem0) / 1e3 / fr,
+              100.0 * (rid - rid0) / (now - window));
+        dr0 = dr; tdr0 = tdr; sem0 = sem; rid0 = rid; fl0 = fl; aq0 = aq; aqf0 = aqf;
+    }
     log_thread_cpu();
     window = now; last_cpu = cpu; flips = 0;
     // RAM every 30 s (F1CE_MEM_LOG=<s>, 0 = off): the process ("mem:") and the renderer's caches ("rsx mem:")
@@ -311,7 +334,7 @@ void log_frame_pacing(u64 flip_us) {
     static int slow_logged = 0;
     static const bool prof = getenv("F1CE_PROFILE") != nullptr;   // + what the main thread did (core.cpp)
     const u64 now = time_usec();
-    const u64 sem = rsx::g_fe.t_sem, fl = rsx::g_fe.t_flip;
+    const u64 sem = rsx::g_fe.t_sem.load(std::memory_order_relaxed), fl = rsx::g_fe.t_flip.load(std::memory_order_relaxed);
     const u64 dsem = sem >= sem_last ? sem - sem_last : sem, dfl = fl >= flip_last ? fl - flip_last : fl;
     sem_last = sem; flip_last = fl;
     if (last) {
@@ -365,6 +388,17 @@ void log_frame_pacing(u64 flip_us) {
         for (u32 d : s) { over40 += d > 40000; over60 += d > 60000; }
         LOG_I("pacing: %zu frames, ms p50 %.1f p90 %.1f p99 %.1f max %.1f | 1%% low %.1f fps | >40 ms %u, >60 ms %u",
               s.size(), pct(0.5), pct(0.9), pct(0.99), s.back() / 1e3, 1000.0 / pct(0.99), over40, over60);
+        {   // what the main thread waited for, per frame of the window
+            MainWaits& w = g_main_waits;
+            const double f = (double)s.size();
+            u64 us[3], n[3];
+            for (int k = 0; k < 3; k++) { us[k] = w.us[k].exchange(0); n[k] = w.n[k].exchange(0); }
+            LOG_I("pacing: main waits ms/frame: SPU job lists %.2f (%llu waits, line wakes %llu, 1 ms timeouts %llu), "
+                  "SPURS event flags %.2f (%llu), RSX reference %.2f (%llu)",
+                  us[0] / 1e3 / f, (unsigned long long)n[0], (unsigned long long)w.woken.exchange(0),
+                  (unsigned long long)w.timeouts.exchange(0), us[1] / 1e3 / f, (unsigned long long)n[1], us[2] / 1e3 / f,
+                  (unsigned long long)n[2]);
+        }
         iv.clear();
         window = now;
     }
@@ -398,12 +432,23 @@ bool g_rq_on = false;
 struct RqOp { u32 m, a; };
 constexpr u32 RQ_N = 1u << 16;
 constexpr u32 RQ_UPLOAD = 0x80000000u, RQ_NONINC = 0x40000000u;   // header: method | flags, word count; the words follow
+constexpr u32 RQ_WRITE = 0x20000000u;   // a front end write (reference, semaphore release): {RQ_WRITE, address}, {0, value}
 RqOp g_rq[RQ_N];
 alignas(64) std::atomic<u32> g_rq_head{0};   // published by the parser
 alignas(64) std::atomic<u32> g_rq_tail{0};   // run up to here by the renderer
 alignas(64) std::atomic<u32> g_rq_render_sleeps{0};
 alignas(64) std::atomic<u32> g_rq_parse_waits{0};
 u32 g_rq_pos = 0, g_rq_commit = 0, g_rq_seen_tail = 0;   // (parser side; commit: the end of the last whole op)
+
+// a reference / semaphore release made visible to the game (and to the waiters on it)
+void release_write(u32 addr, u32 val) {
+    st32(addr, val);
+    if (addr == g.control_addr + 8) {
+        g_ref_seq.fetch_add(1, std::memory_order_release);
+        futex_wake_all(&g_ref_seq);
+    }
+    guest_written(addr, 4);
+}
 
 // the renderer's part of one command word (the RSX thread, or the parser itself without the queue)
 void render_method(u32 m, u32 arg) {
@@ -416,7 +461,7 @@ void render_method(u32 m, u32 arg) {
             st32(a + 12, 0);
             break;
         }
-        case GCM_FLIP_COMMAND_RQ: { u64 t = prof_usec(); do_flip(arg); rsx::g_fe.t_flip += prof_usec() - t; break; }
+        case GCM_FLIP_COMMAND_RQ: { u64 t = prof_usec(); do_flip(arg); rsx::g_fe.t_flip.fetch_add(prof_usec() - t, std::memory_order_relaxed); break; }
         default: rsx::method(m, arg); break;
     }
 }
@@ -438,7 +483,7 @@ void rq_wait_tail(u32 upto) {
         if ((s32)(t - upto) >= 0) return;
         if (spins < 200) { _mm_pause(); continue; }
         g_rq_parse_waits.store(1, std::memory_order_seq_cst);
-        if ((s32)(g_rq_tail.load(std::memory_order_seq_cst) - upto) < 0) futex_wait(&g_rq_tail, t, 1);
+        if ((s32)(g_rq_tail.load(std::memory_order_seq_cst) - upto) < 0) futex_wait(&g_rq_tail, t, 25);
         g_rq_parse_waits.store(0, std::memory_order_relaxed);
     }
 }
@@ -448,8 +493,8 @@ void rq_drain() {
     if (g_rq_seen_tail != g_rq_pos) {
         const u64 t = prof_usec();
         rq_wait_tail(g_rq_pos);
-        rsx::g_fe.t_drain += prof_usec() - t;
-        rsx::g_fe.drains++;
+        rsx::g_fe.t_drain.fetch_add(prof_usec() - t, std::memory_order_relaxed);
+        rsx::g_fe.drains.fetch_add(1, std::memory_order_relaxed);
     }
 }
 FORCE_INLINE void rq_put(u32 m, u32 a) {
@@ -488,13 +533,13 @@ bool render_pass(u32& t, bool once) {
             if (spins < 2000) { _mm_pause(); h = g_rq_head.load(std::memory_order_acquire); continue; }
             g_rq_render_sleeps.store(1, std::memory_order_seq_cst);
             h = g_rq_head.load(std::memory_order_seq_cst);
-            if (h == t) futex_wait(&g_rq_head, t, 1);
+            if (h == t) futex_wait(&g_rq_head, t, once ? 1 : 25);
             g_rq_render_sleeps.store(0, std::memory_order_relaxed);
             h = g_rq_head.load(std::memory_order_acquire);
             if (h == t) rsx::zpass_service();
             if (h == t && once) break;
         }
-        rsx::g_fe.t_render_idle += time_usec() - w0;
+        rsx::g_fe.t_render_idle.fetch_add(time_usec() - w0, std::memory_order_relaxed);
         if (h == t) return false;
     }
     while (t != h) {
@@ -503,6 +548,8 @@ bool render_pass(u32& t, bool once) {
             for (u32 i = 0; i < op.a; i++) words[i] = g_rq[(t + i) & (RQ_N - 1)].a;
             t += op.a;
             render_upload(op.m & 0xFFFF, words, op.a, op.m & RQ_NONINC);
+        } else if (op.m == RQ_WRITE) {
+            release_write(op.a, g_rq[t++ & (RQ_N - 1)].a);
         } else {
             render_method(op.m, op.a);
         }
@@ -543,21 +590,45 @@ void render_turn() {
 // fetched, as with the RSX's command prefetch: the game reuses (clears) a command list as soon as the RSX releases
 // it, and reading the list's closing RET/JUMP after the release found zeros, ran on through them into stale data and
 // hit a FIFO fault (entering DRIVER in the Quick Race menu, and before the race start).
+// With the render queue they are queued here (after that fetch) and the renderer writes them in FIFO order, after
+// every command before them: the parser no longer stops to wait for the renderer at each release (one drain a frame,
+// 0.6-2 ms of parser time in a race, kept parsing and drawing from overlapping). wait: also until they are written.
 struct PendingWrite { u32 addr, val; };
 PendingWrite g_pending[16];
 u32 g_npending = 0;
-void flush_pending() {
-    if (!g_npending) return;
-    rq_drain();   // (after the renderer has run every command before them)
-    for (u32 i = 0; i < g_npending; i++) {
-        const auto [addr, val] = g_pending[i];
-        st32(addr, val);
-        if (addr == g.control_addr + 8) {
-            g_ref_seq.fetch_add(1, std::memory_order_release);
-            futex_wake_all(&g_ref_seq);
-        }
-        guest_written(addr, 4);
+// the last queued writes (parser side): queue position just past each, and its address
+struct QueuedWrite { u32 end, addr; };
+QueuedWrite g_qw[32];
+u32 g_nqw = 0;
+// whether a write of ours to addr may still be in the queue (unknown, when older writes fell out of g_qw: yes)
+bool write_queued(u32 addr) {
+    const u32 tail = g_rq_tail.load(std::memory_order_acquire);
+    for (u32 i = 0; i < std::min(g_nqw, 32u); i++) {
+        const QueuedWrite& w = g_qw[(g_nqw - 1 - i) & 31];
+        if ((s32)(tail - w.end) >= 0) return false;   // written, and every write before it
+        if (w.addr == addr || i == 31) return true;
     }
+    return false;
+}
+void flush_pending(bool wait = false) {
+    if (!g_npending) {
+        if (wait && g_rq_on) { rq_publish(); rq_drain(); }
+        return;
+    }
+    g_flushes.fetch_add(1, std::memory_order_relaxed);
+    if (g_rq_on) {
+        for (u32 i = 0; i < g_npending; i++) {
+            rq_put(RQ_WRITE, g_pending[i].addr);
+            rq_put(0, g_pending[i].val);
+            g_qw[g_nqw++ & 31] = {g_rq_pos, g_pending[i].addr};
+        }
+        g_npending = 0;
+        rq_end_op();
+        rq_publish();   // (the game may be waiting for it)
+        if (wait) rq_drain();
+        return;
+    }
+    for (u32 i = 0; i < g_npending; i++) release_write(g_pending[i].addr, g_pending[i].val);
     g_npending = 0;
 }
 void defer_st32(u32 addr, u32 val) {
@@ -579,11 +650,16 @@ void exec_method(u32 method, u32 arg) {
         case 0x0064: rsx_state.sem_offset_406e = arg; break;           // NV406E_SEMAPHORE_OFFSET
         case 0x0068: {                                                  // NV406E_SEMAPHORE_ACQUIRE
             sync_get();
-            flush_pending();   // the game may wait for our earlier releases before releasing this one
-            rq_drain();        // or for a report or a flip of the renderer's
+            flush_pending();   // the game may wait for our earlier releases before releasing this one (queued: the
+                               // renderer writes them, then any report or flip the game waits for, in order)
+            rq_publish();      // (all of it: the game may wait for a flip still batched here)
             u32 a = label_ptr(rsx_state.sem_offset_406e);
             u64 start = time_usec();
+            // a release of ours to this label still in the queue decides it: wait for the renderer to write it
+            if (g_rq_on && write_queued(a)) rq_drain();
             u32 before = ld32(a);
+            g_acquires.fetch_add(1, std::memory_order_relaxed);
+            if (before == arg) g_acquires_fast.fetch_add(1, std::memory_order_relaxed);
             // after a short spin, block until the label's line is written (SPU puts and atomics, our own releases) or
             // 1 ms passed (plain PPU stores do not wake it); F1CE_SPIN_WAIT=1: yield in a loop as before
             static const bool old_spin = getenv("F1CE_SPIN_WAIT") != nullptr;
@@ -613,7 +689,7 @@ void exec_method(u32 method, u32 arg) {
                 window = start;
             }
             g_sem_hist[g_sem_pos++ % 16] = {'A', a, arg, (u32)(time_usec() - start), g_cur_get, before, start};
-            rsx::g_fe.t_sem += time_usec() - start;
+            rsx::g_fe.t_sem.fetch_add(time_usec() - start, std::memory_order_relaxed);
             break;
         }
         case 0x006C:   // NV406E_SEMAPHORE_RELEASE
@@ -955,7 +1031,10 @@ void verify_thread() {
 
 
 u32 g_nop_run = 0;   // NOPs in a row (a long run is a list the front end reached before it was written)
+u32 g_nop_from = 0;  // where that run started
+constexpr u32 NOP_SLIDE = 16384;   // NOPs (64 KiB): a run this long is an unwritten list, never padding
 FORCE_INLINE void count_nop(u32 get) {
+    if (!g_nop_run) g_nop_from = get;
     if (++g_nop_run == 256) {
         auto [lg, lc] = g_hist[(g_hist_pos + 31) % 32];
         LOG_W("RSX: long NOP run from %08x (put=%08x); last command %08x @%08x", get - 255 * 4, ld32(g.control_addr), lc, lg);
@@ -1006,7 +1085,7 @@ void rsx_parse() {
                 else if (!lw.armed) line_wait_arm(lw, g.control_addr, g.control_addr);   // (checks PUT once more first)
                 else line_wait_block(lw, 1);
             }
-            g_rsx_idle_us += time_usec() - t;
+            g_rsx_idle_us.fetch_add(time_usec() - t, std::memory_order_relaxed);
             if (ld32(g.control_addr) != ld32(g.control_addr + 4)) {
                 idle_since = 0;
                 if (lw.armed) line_wait_release(lw);
@@ -1014,10 +1093,34 @@ void rsx_parse() {
             continue;
         }
         if (lw.armed) line_wait_release(lw);
+        // A run of NOPs that reached the end of the mapped IO area: the front end read a list's words before the game
+        // wrote them (NOPs are not in g_hist: the history ended at a command, GET at the 1 MiB page after the last
+        // mapping: "unmapped IO offset 04b00000"). On hardware the words are written by then. NOPs do
+        // nothing, so going back to the run's start is the front end having waited there: wait for its word.
+        // The same when a run of 64 KiB or more meets a word: the old contents of memory past the part the game wrote
+        // ("unmapped IO offset 11f0ae84": a semaphore held 6-40 s
+        // by a hidden tab, then a 7 MiB NOP slide from the list's unwritten rest into stale words). Normal races have
+        // no run of even 256 NOPs. Such a list's game may be paused for minutes (waits of 6-110 s seen): 120 s.
+        const bool off_io = g_nop_run && g.io_map[(get >> 20) & 4095] == 0xFFFFFFFF;
+        if (off_io || (g_nop_run >= NOP_SLIDE && fifo_peek(get) != 0)) {
+            const u32 from = g_nop_from, run = g_nop_run;
+            u64 start = time_usec();
+            const u64 cap = off_io ? 2000000 : 120000000;
+            while (!ld32(io_to_ea(from)) && time_usec() - start < cap) sleep_usec(off_io ? 100 : 1000);
+            const u32 w = ld32(io_to_ea(from));
+            LOG_W("RSX: %u NOPs from %08x %s at %08x (put %08x, call depth %u); word there now %08x after %llu us",
+                  run, from, off_io ? "ran off the mapped IO" : "slid into an old word", get, put, rsx_state.call_depth, w,
+                  (unsigned long long)(time_usec() - start));
+            if (w) {
+                snaps_drop_all();   // (a copy with the zeros would send it down the same run again)
+                g_nop_run = 0;
+                set_get(from);
+                continue;
+            }
+        }
         u32 cmd = fifo_word(get);
         g_cur_get = get;
         g_front_get.store(get, std::memory_order_release);   // (a plain store: seq_cst was an xchg per command)
-        rsx::g_fe.entries++;
         if (cmd) g_hist[g_hist_pos++ % 32] = {get, cmd};
         if (verify && cmd && !g_cur_snap) {
             u32 vp = g_verify_pos.load(std::memory_order_relaxed);
@@ -1057,7 +1160,7 @@ void rsx_parse() {
         if ((cmd & 3) == 1 || (cmd & 3) == 2 || (cmd & 0xE0000003) == 0x20000000) {
             u32 tgt = (cmd & 0xE0000003) == 0x20000000 ? (cmd & 0x1FFFFFFC) : (cmd & 0xFFFFFFFC);
             if (tgt != put && !fifo_peek(tgt)) {
-                flush_pending();
+                flush_pending(true);   // (written before the game is waited for)
                 u32 guest = ld32(io_to_ea(get));
                 if (guest != cmd) {
                     LOG_W("RSX: flow word %08x @%08x from a list copy %08x..%08x (ref %x, front ref %x), memory has %08x: copies dropped",
@@ -1098,7 +1201,7 @@ void rsx_parse() {
             if ((tgt & 0xFFF) == 0 && fifo_peek(tgt) == 0x00040050) {
                 u32 slot_ref = fifo_peek(tgt + 4);
                 if (g_front_ref && (u32)(g_front_ref - slot_ref) < 64) {
-                    flush_pending();
+                    flush_pending(true);   // (written before the game is waited for)
                     const bool from_copy = g_cur_snap != nullptr;
                     u32 guest = ld32(io_to_ea(get));
                     static u32 n = 0;
@@ -1123,9 +1226,9 @@ void rsx_parse() {
             }
         }
         if ((cmd & 3) || (cmd & 0xE0000003) == 0x20000000 || cmd == 0x00020000) {
-            rsx::g_fe.flows++;
             g_flow_hist[g_flow_pos++ % 48] = {(u32)(time_usec() / 1000), get, cmd, put, ld32(g.control_addr + 8)};
             flush_pending();
+            g_nop_run = 0;   // (a run's start must be reachable from GET without flow in between)
         }
         // ring slot -> frame list. A list can close at xxx060 too (00737060 -> slot 10000): that jump taken for a slot's
         // put the slot among the list starts and in g_last_list, and the watcher copied both lists (FIFO fault).
@@ -1150,7 +1253,6 @@ void rsx_parse() {
             continue;
         }
         if (cmd == 0) {   // nop
-            rsx::g_fe.nops++;
             flush_pending();
             count_nop(get);
             set_get(get + 4);
@@ -1167,8 +1269,6 @@ void rsx_parse() {
             for (u32 i = 0; i < count; i++) args[i] = fifo_word(get + 4 + i * 4);
         flush_pending();
         exec_command(method, non_inc, args, count);
-        rsx::g_fe.cmds++;
-        rsx::g_fe.words += count;
         get += 4 + count * 4;
         set_get(get);
         if (!ap || verify) continue;
@@ -1184,7 +1284,6 @@ void rsx_parse() {
         for (u32 burst = 256; --burst && get != put && avail; ) {
             cmd = __builtin_bswap32(*ap);
             if (!cmd) {
-                rsx::g_fe.nops++;
                 flush_pending();
                 count_nop(get);
                 get += 4;
@@ -1192,7 +1291,7 @@ void rsx_parse() {
                 avail--;
                 continue;
             }
-            if ((cmd & 3) || (cmd & 0xE0000003) == 0x20000000 || cmd == 0x00020000) break;
+            if ((cmd & 3) || (cmd & 0xE0000003) == 0x20000000 || cmd == 0x00020000 || g_nop_run >= NOP_SLIDE) break;
             count = (cmd >> 18) & 0x7FF;
             if (count + 1 > avail || g_front_ref != ref || g_snap_gen.load(std::memory_order_relaxed) != snap_gen) break;
             g_nop_run = 0;
@@ -1204,8 +1303,6 @@ void rsx_parse() {
             for (u32 i = 0; i < count; i++) args[i] = __builtin_bswap32(ap[i + 1]);
             flush_pending();
             exec_command(method, non_inc, args, count);
-            rsx::g_fe.cmds++;
-            rsx::g_fe.words += count;
             get += 4 + count * 4;
             ap += count + 1;
             avail -= count + 1;
@@ -1235,13 +1332,25 @@ void rsx_thread() {
 
 void vblank_thread() {
     set_thread_name("vblank");
+    frontend_turbo_begin();
     u64 next = time_usec();
     // F1CE_60FPS: 119.88 Hz, as the game's limiter waits for two vblanks per frame
     const u64 period = getenv("F1CE_60FPS") ? 8342 : 16683;   // 59.94 Hz
+    // boot turbo (hle_frontend.cpp): while no loading screen renders (AsyncRender), the boot's fades wait for vblanks
+    // as well as the guest clock, so vblanks run 6x; while one renders they stay at 59.94 Hz, as a 240 fps loading
+    // screen took CPU from its loader (DoStartScreen 3.20 -> 3.43 s)
+    bool fast = false, seen = false;
     for (;;) {
-        next += period;
+        if (!seen && g_boot_visible.load(std::memory_order_relaxed)) { seen = true; frontend_turbo_end("at the curtain lift"); fs_boot_visible(); }
+        if (const bool f = frontend_turbo_fast(); f != fast) {
+            fast = f;
+            printf("[perf] boot turbo: vblank %s\n", f ? "x6" : "59.94 Hz");
+        }
+        const u64 step = fast ? period / 6 : period;
+        next += step;
         u64 now = time_usec();
         if (next > now) sleep_usec(next - now);
+        else if (now - next > step * 2) next = now;
         g.vblank_count++;
         raise_interrupt(g.vblank_handler, 1);
     }

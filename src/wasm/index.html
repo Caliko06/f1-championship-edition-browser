@@ -4,105 +4,169 @@
 <meta charset="utf-8">
 <meta name="fce-build" content="dev">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<title>F1 Championship Edition</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0d12'/%3E%3Cpath d='M5 23L13 9h14l-3 5H16l-2 3h9l-3 5h-9l-1 1z' fill='%23e10600'/%3E%3C/svg%3E">
+<title>Play F1 Championship Edition Online Free in Your Browser | f1champs.cc</title>
+<meta name="description" content="Play Formula One Championship Edition (PS3, 2007) free in your desktop browser. No download, no emulator: the 2006 season, 18 circuits and online Grand Prix multiplayer.">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<link rel="canonical" href="https://f1champs.cc/">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="f1champs.cc">
+<meta property="og:url" content="https://f1champs.cc/">
+<meta property="og:title" content="Play F1 Championship Edition Online Free in Your Browser | f1champs.cc">
+<meta property="og:description" content="Play Formula One Championship Edition (PS3, 2007) free in your desktop browser. No download, no emulator: the 2006 season, 18 circuits and online Grand Prix multiplayer.">
+<meta property="og:image" content="https://f1champs.cc/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="F1 Championship Edition running in a web browser: Renault R26 on the Monaco grid under the start lights">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Play F1 Championship Edition Online Free in Your Browser | f1champs.cc">
+<meta name="twitter:description" content="Play Formula One Championship Edition (PS3, 2007) free in your desktop browser. No download, no emulator: the 2006 season, 18 circuits and online Grand Prix multiplayer.">
+<meta name="twitter:image" content="https://f1champs.cc/og.jpg">
+<meta name="twitter:image:alt" content="F1 Championship Edition running in a web browser: Renault R26 on the Monaco grid under the start lights">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="96x96" href="/favicon-96.png">
+<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="apple-mobile-web-app-title" content="F1 CE">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://github.com/Caliko06#person","name":"Caliko06","alternateName":["@Caliko06"],"url":"https://github.com/Caliko06","sameAs":["https://github.com/Caliko06"]},{"@type":"WebSite","@id":"https://f1champs.cc/#website","name":"f1champs.cc","alternateName":["F1 Championship Edition Web","F1 CE Browser"],"url":"https://f1champs.cc/","inLanguage":"en","author":{"@id":"https://github.com/Caliko06#person"}},{"@type":["VideoGame","WebApplication"],"@id":"https://f1champs.cc/#game","name":"F1 Championship Edition (browser)","alternateName":["Formula One Championship Edition","F1 CE","F1 Championship Edition PS3"],"url":"https://f1champs.cc/","image":"https://f1champs.cc/og.jpg","description":"Formula One Championship Edition (PS3, 2007) statically recompiled to WebAssembly and WebGL 2. Instant Race, Race Weekend, World Championship, Career and online Grand Prix multiplayer in a desktop browser. Fan project, not affiliated with Formula One Group or Sony Interactive Entertainment.","genre":["Racing","Formula One","Simulation"],"gamePlatform":["Web browser","Chrome","Edge","Firefox","Safari"],"applicationCategory":"GameApplication","operatingSystem":"Windows, macOS, Linux","browserRequirements":"Requires WebAssembly threads (SharedArrayBuffer) and WebGL 2","playMode":["SinglePlayer","MultiPlayer"],"inLanguage":"en","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"isPartOf":{"@id":"https://f1champs.cc/#website"},"author":{"@id":"https://github.com/Caliko06#person"},"subjectOf":{"@type":"SoftwareSourceCode","codeRepository":"https://github.com/Caliko06/f1-championship-edition-browser","programmingLanguage":["C++","Python","JavaScript"],"runtimePlatform":"WebAssembly"}}]}</script>
 <style>
   :root {
-    --bg: #050608;
+    --bg: #000000;
     --fg: #eceef2;
-    --muted: #9aa3b2;
+    --muted: #8b93a0;
     --accent: #e10600;
     --green: #22c55e;
-    --panel: rgba(12, 14, 19, 0.90);
+    --panel: rgba(10, 12, 16, 0.92);
     --border: rgba(255, 255, 255, 0.14);
   }
   * { box-sizing: border-box; }
   html, body {
-    margin: 0; height: 100%; overflow: hidden;
+    margin: 0; height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none;
     background: var(--bg); color: var(--fg);
     font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-    user-select: none;
+    user-select: none; -webkit-user-select: none;
   }
   #screen {
-    display: block; width: 100vw; height: 100vh;
+    position: fixed; inset: 0; display: block; width: 100vw; height: 100vh; height: 100dvh;
     object-fit: contain; background: #000; outline: none;
   }
 
-  /* Minimal boot curtain: fades out on the first real rendered game frame */
+  /* Minimal boot curtain (Max Payne #boot / NFSU #gate.load discipline): pure black ground,
+     clean title lockup, single status+pct row and thin progress line. Fades out on first rendered frame. */
   #loader {
-    position: fixed; inset: 0; z-index: 20;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
-    background: radial-gradient(circle at 50% 40%, #141821 0%, #050608 72%);
-    transition: opacity 240ms ease, visibility 240ms ease;
+    position: fixed; inset: 0; z-index: 30;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    /* A real frame (public/load.webp: Monaco grid, chase camera, 1920x1080 capture) under a bottom-heavy shade, so the
+       wait shows the game instead of black; the boot text sits in the dark lower third. */
+    justify-content: flex-end; padding-bottom: max(14vh, env(safe-area-inset-bottom));
+    background: linear-gradient(180deg, rgba(0,0,0,.25) 0%, rgba(0,0,0,.45) 45%, rgba(0,0,0,.92) 78%, #000 100%),
+      #000 url(/load.webp) center 35% / cover no-repeat;
+    transition: opacity 220ms ease, visibility 220ms ease;
   }
   #loader.gone { opacity: 0; visibility: hidden; pointer-events: none; }
-  .brand {
-    display: flex; align-items: center; gap: 10px;
-    letter-spacing: .12em; text-transform: uppercase; font-weight: 700; font-size: 15px;
+  .boot-frame {
+    width: min(440px, 84vw);
+    display: flex; flex-direction: column; align-items: stretch; gap: 14px;
   }
-  .brand-bar { width: 4px; height: 20px; background: var(--accent); border-radius: 2px; }
+  .brand {
+    display: flex; align-items: center; gap: 10px; margin: 0;
+    font: italic 800 18px/1.1 "Helvetica Neue", Helvetica, Arial, sans-serif;
+    letter-spacing: .06em; text-transform: uppercase; color: #f4f5f7;
+  }
+  .tagline { margin: -6px 0 4px; color: #c3c8d1; font: 400 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  .brand-bar {
+    width: 12px; height: 16px; flex-shrink: 0;
+    background: linear-gradient(108deg, transparent 0 2px, var(--accent) 2px 7px, transparent 7px 9px, var(--accent) 9px 11px, transparent 11px);
+  }
+  .boot-stat {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    margin-top: 2px;
+  }
+  #load-msg {
+    color: var(--muted); font: 600 11.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: .04em; text-transform: uppercase; font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #load-pct {
+    flex-shrink: 0; color: var(--fg); font: 700 11.5px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums; letter-spacing: .04em;
+  }
   .loader-bar {
-    width: min(320px, 72vw); height: 4px; border-radius: 2px;
+    width: 100%; height: 3px;
     background: rgba(255, 255, 255, 0.12); overflow: hidden;
   }
   .loader-fill {
-    width: 36%; height: 100%; background: var(--accent);
+    width: 34%; height: 100%; background: var(--accent);
     animation: slide 1.15s ease-in-out infinite;
   }
   .loader-fill.det {
     width: 0%; animation: none; transform: none; transition: width 110ms linear;
   }
   @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }
-  #load-msg { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
 
-  /* Compact live disc/processing activity pill (bottom-left) */
+  /* Online announcement under the progress row: the early /rooms/stream presence socket's frames, silent on failure. The slot is
+     always reserved (no layout shift when it fills); only opacity/transform animate. */
+  #boot-net {
+    display: flex; align-items: center; gap: 8px; min-height: 15px; margin-top: -2px;
+    color: var(--muted); font: 600 10.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: .06em; text-transform: uppercase; font-variant-numeric: tabular-nums;
+    white-space: nowrap; overflow: hidden;
+    opacity: 0; transform: translateY(3px);
+    transition: opacity 200ms ease, transform 200ms ease;
+  }
+  #boot-net.on { opacity: 1; transform: none; }
+  #boot-net .bn-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+  #boot-net.live .bn-dot { background: var(--accent); animation: bn-pulse 1.6s ease-in-out infinite; }
+  #boot-net .bn-txt { overflow: hidden; text-overflow: ellipsis; }
+  #boot-net b { color: var(--fg); font-weight: 700; }
+  @keyframes bn-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+  /* Subtle live disc/network activity pill (bottom-left, below #loader so it never overlaps boot) */
   #io-pill {
-    position: fixed; left: 14px; bottom: 14px; z-index: 25; pointer-events: none;
-    display: flex; align-items: stretch; max-width: min(520px, calc(100vw - 28px));
-    background: linear-gradient(#2c2c2c, #121212); color: #fff; border-radius: 5px; overflow: hidden; box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255,255,255,.14), 0 4px 12px rgba(0,0,0,.4);
-    font: italic 700 11.5px/1.25 "Helvetica Neue", Helvetica, Arial, sans-serif; font-variant-numeric: tabular-nums; text-transform: uppercase;
+    position: fixed; left: 12px; bottom: 12px; z-index: 14; pointer-events: none;
+    display: flex; align-items: center; gap: 7px; max-width: min(360px, calc(100vw - 24px));
+    padding: 5px 10px; border-radius: 6px;
+    background: rgba(10, 12, 16, 0.82); border: 1px solid rgba(255, 255, 255, 0.12); color: var(--fg);
+    font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums;
     opacity: 0; transform: translateY(4px);
     transition: opacity 160ms ease, transform 160ms ease, border-color 160ms ease;
   }
   #io-pill.on { opacity: 1; transform: translateY(0); }
-  #io-pill.stalled { border-top-color: #f59e0b; }
-  #io-dot { width: 5px; flex-shrink: 0; background: #1f9d3a; animation: iopulse 1.1s ease-in-out infinite; }
+  #io-pill.stalled { border-color: rgba(245, 158, 11, 0.55); }
+  #io-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--green); animation: iopulse 1.1s ease-in-out infinite; }
   #io-pill.stalled #io-dot { background: #f59e0b; }
-  #io-text { padding: 6px 12px 6px 10px; text-shadow: 0 1px 1px #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  @keyframes iopulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
-  .load-hint {
-    margin-top: 4px; color: rgba(236, 238, 242, 0.55); font-size: 11px; max-width: min(620px, 92vw);
-    display: flex; gap: 8px 12px; flex-wrap: wrap; justify-content: center;
-  }
-  .kbd {
-    display: inline-block; padding: 1px 5px; border-radius: 4px;
-    background: rgba(255, 255, 255, 0.09); border: 1px solid rgba(255, 255, 255, 0.16);
-    color: var(--fg); font-size: 11px; font-weight: 600;
-  }
+  #io-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @keyframes iopulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 
-  /* Subtle corner settings button (NFSU overlay.js pattern) */
+  /* Subtle corner settings button & compact popover (NFSU overlay.js pattern) */
   #ov-btn {
-    position: fixed; top: 10px; right: 10px; z-index: 15;
+    position: fixed; top: 10px; right: 10px; z-index: 18;
     width: 34px; height: 34px; border-radius: 50%;
     border: 1px solid rgba(255, 255, 255, 0.22);
-    background: rgba(12, 14, 19, 0.78); color: #fff;
+    background: rgba(10, 12, 16, 0.76); color: #fff;
     cursor: pointer; opacity: .35; padding: 0;
     display: flex; align-items: center; justify-content: center;
     transition: opacity .16s ease, transform .12s ease, border-color .16s ease;
   }
-  #ov-btn:hover, #ov-btn.on { opacity: 1; border-color: rgba(225, 6, 0, 0.75); }
+  #ov-btn:hover, #ov-btn.on { opacity: 1; border-color: rgba(225, 6, 0, 0.78); }
   #ov-btn:active { transform: scale(.97); }
   #ov {
-    position: fixed; top: 52px; right: 10px; z-index: 15;
-    width: 268px; max-height: calc(100vh - 64px); overflow-y: auto; padding: 12px; display: none; flex-flow: row wrap; gap: 7px;
-    background: var(--panel); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    position: fixed; top: 52px; right: 10px; z-index: 18;
+    width: 248px; max-height: calc(100dvh - 64px); overflow-y: auto; padding: 12px; display: none; flex-flow: row wrap; gap: 7px;
+    background: var(--panel); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
     border: 1px solid var(--border); border-radius: 10px; color: var(--fg);
   }
   #ov.on { display: flex; }
   #ov > * { flex: 1 1 100%; }
   #ov button.h { flex: 1 1 44%; text-align: center; }
   #ov button.t { flex: 1 1 29%; text-align: center; padding: 6px 4px; font-size: 11.5px; }
-  .ov-keys { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; font-size: 11px; align-items: center; color: var(--muted); }
+  .ov-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .ov-head span { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .ov-back { font-weight: 600 !important; color: var(--muted) !important; }
+  .ov-keys { display: grid; grid-template-columns: auto 1fr; gap: 5px 10px; font-size: 11.5px; align-items: center; color: var(--muted); }
   .ov-keys b { color: var(--fg); font-weight: 600; justify-self: end; }
   #ov h4 {
     margin: 4px 0 0; font-size: 10.5px; letter-spacing: .09em;
@@ -111,7 +175,7 @@
   #ov h4:first-child { margin-top: 0; }
   #ov button {
     font: 500 12px/1.25 inherit; color: var(--fg); text-align: left;
-    padding: 6px 9px; border-radius: 7px; border: 1px solid var(--border);
+    padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border);
     background: rgba(255, 255, 255, 0.06); cursor: pointer;
     transition: background .12s ease, transform .12s ease;
   }
@@ -125,11 +189,10 @@
   }
   #ov input:focus { border-color: rgba(225, 6, 0, 0.75); }
   #ov small { color: var(--muted); font-size: 11px; }
-  #ov-fps { font-size: 11px; color: var(--muted); text-align: right; }
 
   /* Crash / freeze / online notice banner */
   #notice {
-    position: fixed; top: 14px; left: 50%; z-index: 30; transform: translateX(-50%);
+    position: fixed; top: 14px; left: 50%; z-index: 35; transform: translateX(-50%);
     display: none; align-items: center; gap: 12px; max-width: min(620px, 92vw);
     padding: 10px 12px 10px 14px; border-radius: 10px;
     background: rgba(12, 14, 19, 0.94); border: 1px solid var(--border); border-left: 3px solid var(--muted);
@@ -156,44 +219,7 @@
     background: rgba(12, 14, 19, 0.92); border: 1px solid var(--border);
   }
   #mob-gate.on { display: flex; }
-  .mg-grid { display: flex; flex-direction: column; gap: 8px; }
-  .mg-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .mg-row { display: flex; gap: 5px; flex-wrap: wrap; }
   .mg-lbl { font-size: 10px; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
-  .mg-chip {
-    flex: 1 1 28%; min-width: 72px; padding: 6px 6px; border-radius: 7px; text-align: center;
-    border: 1px solid var(--border); background: rgba(255, 255, 255, 0.06); color: var(--fg);
-    font: 600 11.5px/1.2 inherit; cursor: pointer;
-  }
-  .mg-chip.sel { background: rgba(225, 6, 0, 0.30); border-color: rgba(225, 6, 0, 0.78); }
-  .mg-chip:active { transform: scale(.97); }
-  .mg-in {
-    width: 100%; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border);
-    background: rgba(0, 0, 0, 0.42); color: var(--fg); font: 600 12.5px/1.2 inherit; outline: none;
-  }
-  .mg-in:focus { border-color: rgba(225, 6, 0, 0.78); }
-  .mg-cta {
-    width: 100%; padding: 10px 14px; border-radius: 8px; border: 1px solid rgba(225, 6, 0, 0.85);
-    background: var(--accent); color: #fff; font: 700 12.5px/1.2 inherit; letter-spacing: .04em;
-    text-transform: uppercase; cursor: pointer;
-  }
-  .mg-cta:active { transform: scale(.97); }
-  .mg-cta:disabled { opacity: .55; cursor: default; }
-  .mg-sub { font-size: 11px; color: var(--muted); text-align: center; }
-  .mg-rot {
-    display: none; padding: 5px 9px; border-radius: 7px; font-size: 11px; text-align: center;
-    background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.45); color: #fcd34d;
-  }
-  @media (orientation: portrait) and (pointer: coarse) { .mg-rot { display: block; } }
-  @media (orientation: landscape) and (max-height: 500px) {
-    #loader { gap: 8px; }
-    #mob-gate { width: min(700px, calc(100vw - 24px)); padding: 10px 12px; gap: 6px; }
-    .mg-grid { display: grid; grid-template-columns: 1fr 1.15fr; gap: 10px; align-items: start; }
-    .mg-chip { padding: 5px 5px; font-size: 11px; min-width: 64px; }
-    .mg-in { padding: 6px 8px; font-size: 12px; }
-    .mg-cta { padding: 9px 12px; font-size: 12px; }
-    .mg-sub { display: none; }
-  }
   /* Online HUD in the game's own menu language (web/shots/pr_statistics_after_race, opts_de_options, opts_hud_full):
      bold italic type (caps for titles, title case for details), light #f4f4f4/#e6e6e6 rows inside chrome bevels,
      dark slabs, F1 red #e10600 chevrons, timing-tower chips with rounded 3-4px corners like the race HUD, soft drop
@@ -274,11 +300,43 @@
     background: linear-gradient(#444, #141414); color: #fff; font: italic 800 11px/1.3 "Helvetica Neue", Helvetica, Arial, sans-serif; text-transform: uppercase; }
   .mp-toast.queued button:active { transform: scale(0.97); }
   @keyframes mp-in { from { opacity: 0; transform: translateX(12px); } }
+  /* Feedback box: the lobby bar's grammar (black title slab with the red chevrons, light rows) */
+  #fb-box {
+    overflow: hidden; color: #1a1a1a; border: 2px solid transparent; border-radius: 8px;
+    background: linear-gradient(#f7f7f7, #ececec) padding-box, linear-gradient(#ffffff, #b9b9b9 45%, #6f6f6f) border-box;
+    box-shadow: 0 1px 0 1px rgba(0,0,0,.55), 0 10px 24px rgba(0,0,0,.45);
+    font: italic 700 13px/1.25 "Helvetica Neue", Helvetica, Arial, sans-serif; animation: fb-in 140ms ease-out;
+  }
+  #fb[hidden] { display: none; }
+  @keyframes fb-in { from { opacity: 0; } }
+  .fb-title-bar {
+    margin: 0; padding: 6px 12px 5px 32px; color: #fff; font: italic 800 14px/1.25 "Helvetica Neue", Helvetica, Arial, sans-serif; text-transform: uppercase;
+    background: linear-gradient(105deg, transparent 12px, #e10600 12px 17px, transparent 17px 20px, #e10600 20px 22px, transparent 22px), linear-gradient(#3a3a3a, #121212 70%);
+  }
+  .fb-btn:active { transform: scale(.97); }
+  .fb-btn:focus-visible, #fb textarea:focus-visible { outline: 2px solid #e10600; outline-offset: 2px; }
+  #fb { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; padding: 12px; background: rgba(0,0,0,.45); }
+  #fb-box { width: min(440px, 100%); max-height: 100%; overflow-y: auto; }
+  .fb-body { display: flex; flex-direction: column; gap: 9px; padding: 11px 12px 12px; }
+  #fb textarea {
+    width: 100%; height: 108px; padding: 8px 10px; resize: none; border: 1px solid #a8a8a8; border-radius: 4px; background: #fff; color: #111;
+    font: 400 16px/1.35 "Helvetica Neue", Helvetica, Arial, sans-serif; user-select: text; -webkit-user-select: text; touch-action: auto;
+  }
+  .fb-note { margin: 0; color: #555; font: 400 12px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  .fb-acts { display: flex; align-items: center; gap: 8px; }
+  #fb-msg { flex: 1; font-size: 12px; }
+  .fb-btn { min-height: 34px; padding: 6px 18px; border: 0; border-radius: 4px; background: linear-gradient(#444, #141414); color: #fff; font: inherit; font-weight: 800; text-transform: uppercase; cursor: pointer; transition: transform 120ms ease-out; }
+  .fb-btn.go { background: linear-gradient(#f2231b, #c20500); }
+  .fb-btn:disabled { opacity: .5; cursor: default; }
+  @media (pointer: coarse) { .fb-btn { min-height: 44px; } #notice-feedback { min-height: 44px; } }
   @media (prefers-reduced-motion: reduce) {
     .loader-fill { animation: none; width: 100%; }
     #io-dot { animation: none; }
     #loader, #io-pill, #ov-btn, #ov button, #lb-btn, .lb-trk, .lb-trk::before { transition: none; }
-    .mp-toast { animation: none; }
+    #boot-net { transition: none; transform: none; }
+    #boot-net.live .bn-dot { animation: none; }
+    .mp-toast, #fb-box { animation: none; }
+    .fb-btn { transition: none; }
   }
 </style>
 </head>
@@ -286,24 +344,19 @@
 <canvas id="screen" width="1280" height="720" tabindex="0"></canvas>
 
 <div id="loader">
-  <div class="brand"><span class="brand-bar"></span><span id="brand-title">F1 Championship Edition</span></div>
-  <div id="mob-gate" aria-label="Grand Prix Online"></div>
-  <div class="loader-bar"><div class="loader-fill det" id="load-fill"></div></div>
-  <div id="load-msg">Loading engine...</div>
-  <div class="load-hint" id="load-hint">
-    <span><span class="kbd">Enter</span> Select</span>
-    <span><span class="kbd">Esc</span>/<span class="kbd">Del</span> Back</span>
-    <span><span class="kbd">WASD</span>/<span class="kbd">Arrows</span> Drive</span>
-    <span><span class="kbd">Q</span>/<span class="kbd">E</span> Shift</span>
-    <span><span class="kbd">I/J/K/L</span> Cam Orbit</span>
-    <span><span class="kbd">B</span> Look Back</span>
-    <span><span class="kbd">C</span> Cam</span>
-    <span><span class="kbd">F5</span> Pit Tyre</span>
-    <span><span class="kbd">F6</span> TC</span>
-    <span><span class="kbd">F7</span> ABS</span>
-    <span><span class="kbd">F3</span> FPS</span>
+  <div class="boot-frame">
+    <h1 class="brand"><span class="brand-bar"></span><span id="brand-title">F1 Championship Edition</span></h1>
+    <p class="tagline">The 2007 PS3 Formula One game, in your browser. No download, no emulator: the 2006 season, 18 circuits and online Grand Prix.</p>
+    <div id="mob-gate" aria-label="Grand Prix Online"></div>
+    <div class="boot-stat"><span id="load-msg">Loading engine...</span><span id="load-pct"></span></div>
+    <div class="loader-bar"><div class="loader-fill det" id="load-fill"></div></div>
+    <div id="boot-net" aria-hidden="true"><span class="bn-dot"></span><span class="bn-txt"></span></div>
   </div>
 </div>
+
+<noscript><p style="position:fixed;left:16px;right:16px;bottom:16px;margin:0;color:#c3c8d1;font:13px/1.5 system-ui,sans-serif;z-index:40">
+F1 Championship Edition needs JavaScript and WebAssembly. How it works: <a style="color:#fff" href="/llms.txt">llms.txt</a> ·
+<a style="color:#fff" href="https://github.com/Caliko06/f1-championship-edition-browser">source code on GitHub</a></p></noscript>
 
 <button id="ov-btn" type="button" title="Options" tabindex="-1" aria-label="Options">
   <svg viewBox="0 0 24 24" width="54%" height="54%" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -316,7 +369,20 @@
   <div id="notice-text"><span id="notice-title"></span><span id="notice-detail"></span></div>
   <div id="notice-actions">
     <button class="nbtn" id="notice-log">Save log</button>
+    <button class="nbtn" id="notice-feedback">Feedback</button>
     <button class="nbtn" id="notice-reload">Reload</button>
+  </div>
+</div>
+
+<div id="fb" role="dialog" aria-modal="true" aria-labelledby="fb-title" hidden>
+  <div id="fb-box">
+    <h2 class="fb-title-bar" id="fb-title">Feedback</h2>
+    <div class="fb-body">
+      <textarea id="fb-text" maxlength="600" aria-label="Your feedback" placeholder="What happened, or what would you change?"></textarea>
+      <p class="fb-note">We get your words, the game version, your browser type, your country and where in the game it happened. No name, no email.</p>
+      <div class="fb-acts"><span id="fb-msg" role="status"></span>
+        <button class="fb-btn" id="fb-cancel" type="button">Cancel</button><button class="fb-btn go" id="fb-send" type="button">Send</button></div>
+    </div>
   </div>
 </div>
 
@@ -370,16 +436,16 @@
     // Mobile is paused: halt before any WASM download, OPFS write, or WebSocket room connection.
     const gate = document.getElementById('mob-gate');
     const bar = document.querySelector('.loader-bar');
-    const hint = document.getElementById('load-hint');
-    const msg = document.getElementById('load-msg');
+    const stat = document.querySelector('.boot-stat');
     if (bar) bar.style.display = 'none';
-    if (hint) hint.style.display = 'none';
-    if (msg) msg.style.display = 'none';
+    if (stat) stat.style.display = 'none';
     if (gate) {
       gate.classList.add('on');
       gate.innerHTML = `<div class="mg-lbl" style="color:#f87171">Desktop Only · Mobile Paused</div>
         <div style="font-size:13px;line-height:1.45;color:#d6dbe4">Online multiplayer and the PS3 WebAssembly engine require a desktop browser right now. Open <strong>f1champs.cc</strong> on a PC or Mac to race.</div>`;
     }
+    const bn = document.getElementById('boot-net');
+    if (bn) { bn.querySelector('.bn-txt').textContent = 'Online multiplayer on desktop'; bn.classList.add('on'); }
     // The funnel's 'gate' (beacon block below never runs here): how many phones the pause turns away, by OS and browser.
     if (/(^|\.)f1champs\.cc$/.test(location.hostname) && qs.get('crash') !== '0' && navigator.sendBeacon) {
       const u = navigator.userAgent;
@@ -390,15 +456,74 @@
     }
     return;
   }
+  // Presence from first paint: this page counts as a driver online while the engine downloads and boots (the engine's
+  // own /rooms/stream, host_web.cpp, opens only after init, so a GP host reloading into ONLINE.BIN went uncounted for
+  // its whole boot while everyone saw "ALO CHALLENGES YOU"). Its frames feed the loader line; it closes on the engine's
+  // first 'fce-rooms'. Fails silently; never touches the progress logic or delays the engine.
+  {
+    const bn = document.getElementById('boot-net');
+    const show = (live, nodes) => {
+      if (!bn || !document.getElementById('loader') || document.getElementById('loader').classList.contains('gone')) return;
+      const t = bn.querySelector('.bn-txt');
+      t.textContent = '';
+      for (const n of nodes) t.append(n);
+      bn.classList.toggle('live', live);
+      bn.classList.add('on');
+    };
+    const bold = (x) => { const e = document.createElement('b'); e.textContent = x; return e; };
+    const word = (x) => document.createTextNode(x);
+    const trk = (x) => String(x || '').replace(/[^A-Za-z0-9 _-]/g, '').replace(/[_-]+/g, ' ').trim().toUpperCase().slice(0, 20);
+    const announce = (d) => {
+      {
+        const n = Number(d?.players) | 0;
+        const a = d?.active;
+        if (n < 1) { show(false, [word('Online multiplayer \u00b7 Grand Prix up to 11 \u00b7 Free Practice')]); return; }
+        const nodes = [bold(String(n)), word(n === 1 ? ' driver online' : ' drivers online')];
+        const on = a ? (a.online | 0) : 0;
+        if (a && on > 0 && a.track) {
+          const prac = a.kind === 'prac' || String(a.id || '').startsWith('fp:');
+          const where = trk(a.track);
+          if (prac) nodes.push(word(` \u00b7 Free Practice ${where} ${on} driver${on === 1 ? '' : 's'}`));
+          else {
+            const max = a.max | 0;
+            const racing = a.inRace || a.phase === 'racing';
+            nodes.push(word(` \u00b7 GP ${where} ${on}${max ? '/' + max : ''} ${racing ? 'racing' : 'in lobby'}`));
+          }
+        } else nodes.push(word(' \u00b7 open a Grand Prix'));
+        show(true, nodes);
+      }
+    };
+    let early = null, earlyClosed = false;
+    const closeEarly = () => {
+      earlyClosed = true;
+      if (!early) return;
+      try { early.close(1000, 'engine'); } catch (e) { console.debug('[boot] presence close:', e); }
+      early = null;
+    };
+    window.__fceCloseEarlyPresence = closeEarly;
+    addEventListener('fce-rooms', closeEarly, { once: true });
+    addEventListener('pagehide', closeEarly, { once: true });
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (earlyClosed) return;
+      try { early = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/rooms/stream'); }
+      catch (e) { console.debug('[boot] presence socket:', e); return; }
+      early.onmessage = (ev) => {
+        try { const d = JSON.parse(ev.data); if (d?.type === 'rooms') announce(d); }
+        catch (e) { console.debug('[boot] presence frame:', e); }
+      };
+      early.onerror = (e) => console.debug('[boot] presence socket error:', e?.type || e);
+    }));
+  }
   // Graphics presets: scale/aniso fill the individual controls, extra holds the flags those controls do not cover.
   // Desktop Ultra stays 1920x1080 + 4x MSAA + 16x AF; Lite / Ultra Lite strip heavy passes (cubemap, postfx, crowd, full-res RGBA8, 5 SPU threads, 192 MiB LRU).
   const PRESETS = {
     ultra:     { name: 'Ultra',      scale: '1920x1080', aniso: '16', extra: {} },
+    ultrapp:   { name: 'Ultra++',    scale: '1920x1080', aniso: '16', extra: { F1CE_FXAA: '1', F1CE_SHADOW_RES: '2', F1CE_CUBE_RES: '2' } },
     medium:    { name: 'Medium',     scale: '1280x720',  aniso: '8',  extra: { F1CE_MSAA: '2' } },
     lite:      { name: 'Lite',       scale: '576p',      aniso: '0',  extra: { F1CE_MSAA: '1', F1CE_SHADOW_RES: '0.5', F1CE_CUBE_RES: '0.5', F1CE_CAR_LOD: '0.25', F1CE_REFLECTIONS: '0', F1CE_POSTFX: '0', F1CE_CROWD: '0', F1CE_TEX_RES: '1', F1CE_CACHE_MB: '48' } },
     ultralite: { name: 'Ultra Lite', scale: '480p',      aniso: '0',  extra: { F1CE_MSAA: '1', F1CE_SHADOW_RES: '0.25', F1CE_CUBE_RES: '0.25', F1CE_CAR_LOD: '0.25', F1CE_REFLECTIONS: '0', F1CE_POSTFX: '0', F1CE_CROWD: '0', F1CE_TEX_RES: '2', F1CE_CACHE_MB: '32' } },
   };
-  const autoQuality = () => (isMobile || (navigator.hardwareConcurrency || 8) <= 4 ? 'lite' : 'ultra');
+  const autoQuality = () => ((navigator.hardwareConcurrency || 8) <= 4 ? 'lite' : 'ultra');
   const loadCfg = () => {
     try {
       const s = JSON.parse(localStorage.getItem(CFG_KEY) || '{}');
@@ -431,7 +556,7 @@
       };
     } catch (e) {
       console.warn('[cfg] load failed:', e);
-      return { quality: isMobile ? 'lite' : 'ultra', profile: PROFILES[0].dir, drv: PROFILES[0].drv, tag: PROFILES[0].tag, scale: isMobile ? '576p' : '1920x1080', fps60: false, muted: false, steer: '1', kerbs: '2', aniso: isMobile ? '0' : '16', fpsHud: false };
+      return { quality: 'ultra', profile: PROFILES[0].dir, drv: PROFILES[0].drv, tag: PROFILES[0].tag, scale: '1920x1080', fps60: false, muted: false, steer: '1', kerbs: '2', aniso: '16', fpsHud: false };
     }
   };
   const saveCfg = c => {
@@ -452,7 +577,13 @@
   // WebKit (Safari, every iOS browser): WebGL queries can deadlock the renderer worker with the garbage collector
   // (race froze ~4 s in), so the renderer makes none (rsx_gl.cpp no_gl_query). Chromium UAs also say AppleWebKit.
   const webkit = /AppleWebKit\//.test(navigator.userAgent) && !/Chrome\/|Chromium\//.test(navigator.userAgent);
+  // Canary (2026-12-18): RESOLVE_CANARY of browsers (fixed per browser) resolve antialiased targets without stencil,
+  // which keeps ANGLE D3D11 off its CPU stencil copy (two GPU<->CPU syncs per frame); the rest keep the old resolve.
+  // The perf beacon carries the arm. Rollback: 0. Everyone: 1.
+  const RESOLVE_CANARY = 0.10;
+  const resolveArm = (() => { try { let v = localStorage.getItem('fceArmResolve'); if (v === null) localStorage.setItem('fceArmResolve', v = String(Math.random())); return +v < RESOLVE_CANARY; } catch { return false; } })();
   const hostEnv = () => ({
+    ...(resolveArm ? {} : { F1CE_RESOLVE_STENCIL: '1' }),
     F1CE_PROFILE: cfg.profile,
     F1CE_QR_DRIVER: cfg.drv,
     F1CE_NET_NAME: cfg.tag || 'Driver',
@@ -461,7 +592,7 @@
     F1CE_STEER_RESPONSE: cfg.steer,
     F1CE_KERBS: cfg.kerbs,
     F1CE_ANISO: cfg.aniso,
-    ...Object.fromEntries(Object.entries((PRESETS[cfg.quality] || PRESETS.ultra).extra).filter(([k]) => !(cfg.fps60 && k === 'F1CE_FPS_CAP'))),   // the 60 fps toggle beats a preset's cap
+    ...(PRESETS[cfg.quality] || PRESETS.ultra).extra,
     ...(webkit ? { F1CE_NO_GL_QUERY: '1' } : {}),
     ...((qs.has('F1CE_SHOW_FPS') ? qs.get('F1CE_SHOW_FPS') === '1' : cfg.fpsHud) ? { F1CE_SHOW_FPS: '1' } : {}),
   });
@@ -496,6 +627,7 @@
   const loader = document.getElementById('loader');
   const loadFill = document.getElementById('load-fill');
   const loadMsg = document.getElementById('load-msg');
+  const loadPct = document.getElementById('load-pct');
   const ioPill = document.getElementById('io-pill');
   const ioText = document.getElementById('io-text');
   const notice = document.getElementById('notice');
@@ -508,6 +640,7 @@
   const setBootProgress = (pct, msg) => {
     bootPct = Math.max(bootPct, Math.min(100, pct));
     if (loadFill) loadFill.style.width = bootPct.toFixed(1) + '%';
+    if (loadPct) loadPct.textContent = Math.round(bootPct) + '%';
     if (msg) loadMsg.textContent = msg;
   };
   let ioHideTimer = 0, lastIoNet = 0, lastIoOpfs = 0, lastIoActive = 0, lastIoUpdate = 0;
@@ -531,8 +664,6 @@
   globalThis.fceOnIoStatus = (st) => {
     lastIoUpdate = performance.now();
     lastIoActive = st.active | 0;
-    const dNet = (st.netBytes || 0) - lastIoNet;
-    const dOpfs = (st.opfsBytes || 0) - lastIoOpfs;
     lastIoNet = st.netBytes || 0;
     lastIoOpfs = st.opfsBytes || 0;
     const burstBytes = (st.burstNetBytes ?? lastIoNet) + (st.burstOpfsBytes ?? lastIoOpfs);
@@ -547,12 +678,10 @@
       if (!navigator.onLine) {
         showIoPill(NO_NET, true);
       } else if ((st.stalledMs || 0) >= 4500) {
-        showIoPill(`Slow transfer · waiting on ${file} (${Math.floor(st.stalledMs / 1000)}s)…`, true);
+        showIoPill(`Slow connection · waiting (${Math.floor(st.stalledMs / 1000)}s)…`, true);
       } else {
-        const srcTag = (dNet > 0 || st.speedBps > 0 || st.lastKind === 'net') ? 'Net' : ((dOpfs > 0 || st.lastKind === 'opfs') ? 'Cache' : 'IO');
-        const rate = st.speedBps > 0 ? ` · ${mbps} MB/s` : '';
-        const streams = lastIoActive > 1 ? ` · ${lastIoActive} streams` : '';
-        showIoPill(`Loading ${file} · ${mbDone} MB${rate}${streams} (${srcTag})`, false);
+        const mb = burstBytes >= 1048576 ? ` · ${mbDone} MB` : '';
+        showIoPill(`Loading${mb}`, false);
       }
     } else {
       scheduleIoHide(900);
@@ -565,7 +694,6 @@
 
   // Same-URL reload helper (falls back to query params if sessionStorage is unavailable)
   const relaunch = (state) => {
-    if (isMobile) state = { ...(state || {}), image: 'online' };
     stopPractice();
     window.fceRooms?.close?.();
     let stored = false;
@@ -606,6 +734,7 @@
     if (drv !== undefined && drv !== null) cfg.drv = drv;
     if (tag !== undefined && tag !== null) cfg.tag = tag;
     saveCfg(cfg);
+    window.fceUiRefresh?.();
   };
 
   // GP Online join: reload into the online image for the active GP lobby.
@@ -644,6 +773,7 @@
     console.log(`[rooms] GP ${act.id} in progress: join queued for its next lobby`);
     window.fceRooms?.refresh?.();
     if (!/[?&]F1CE_TRACK_WARM=0/.test(location.search)) window.fceWarmTrack?.(track + '.wad');
+    if (!/[?&]F1CE_NO_WARM=1/.test(location.search)) window.fceWarmOnline?.();   // the reload into ONLINE.BIN is coming
     const host = document.getElementById('mp-toasts');
     if (!host) return;
     const el = document.createElement('div');
@@ -749,7 +879,7 @@
           const cr = await fetch('/rooms/claim', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ kind, track: wantTrack, id: wantId }),
+            body: JSON.stringify({ kind, track: wantTrack, id: wantId, tag: cfg.tag || 'Driver' }),
           });
           if (!cr.ok) {
             window.fceRooms?.refresh?.();
@@ -795,13 +925,15 @@
     }
   };
 
-  // Corner host options panel (NFSU overlay.js style)
-  let currentFps = 0;
+  // Corner host options panel (compact NFSU overlay.js style: main view has only Quality, Sound, Fullscreen, Controls & Advanced)
+  let currentFps = 0, ovView = 'main';
   const toggleOv = (on) => {
     ov.classList.toggle('on', on);
     ovBtn.classList.toggle('on', on);
     window.fceLobbyOpen = !!on;
     if (on) {
+      ovView = 'main';
+      window.__fceEndNameEdit?.();
       window.Module?.fceClearKeys?.();
       renderOv();
     } else {
@@ -810,10 +942,9 @@
   };
   ovBtn.onclick = () => toggleOv(!ov.classList.contains('on'));
   addEventListener('keydown', e => {
-    if (e.code === 'Escape' && ov.classList.contains('on')) { e.stopPropagation(); toggleOv(false); }
-    else if (e.code === 'F3' && !e.repeat && !window.fceLobbyOpen && document.activeElement?.tagName !== 'INPUT') {
+    if (e.code === 'Escape' && ov.classList.contains('on')) { e.stopImmediatePropagation(); toggleOv(false); }
+    else if (e.code === 'F3' && !e.repeat && !window.fceLobbyOpen && !window.__fceNameEditing?.() && document.activeElement?.tagName !== 'INPUT') {
       cfg.fpsHud = !cfg.fpsHud; saveCfg(cfg);
-      if (ov.classList.contains('on')) renderOv();
     }
   }, true);
 
@@ -829,50 +960,12 @@
       ov.appendChild(el);
       return el;
     };
-    add('div', currentFps ? `${currentFps} fps` : 'F1 CE', '').id = 'ov-fps';
-    const TU = globalThis.fceTouchUI;   // on-screen touch controls (bottom of this file)
-    if (TU) {
-      add('h4', 'Touch Controls');
-      for (const [v, lbl] of [['wheel', 'Wheel Touch'], ['tilt', 'Tilt'], ['arrows', 'Arrows']]) {
-        add('button', lbl, TU.steer === v ? 'sel t' : 't', async () => {
-          touchNote = (await TU.setSteer(v)) ? '' : 'Motion access was denied: allow it in the browser settings.';
-          renderOv();
-        });
-      }
-      if (TU.steer === 'tilt') {
-        for (const [v, lbl] of [['low', 'Gentle'], ['mid', 'Normal'], ['high', 'Sharp']]) {
-          add('button', lbl, TU.tilt === v ? 'sel t' : 't', () => { TU.setTilt(v); renderOv(); });
-        }
-        add('button', 'Center tilt here', '', () => { TU.center(); touchNote = 'Tilt centered.'; renderOv(); });
-        if (!TU.tiltOk && !touchNote) touchNote = 'Waiting for the motion sensor...';
-      }
-      add('button', TU.mirror ? 'Mirrored: On' : 'Mirrored: Off', TU.mirror ? 'sel h' : 'h', () => { TU.setMirror(!TU.mirror); renderOv(); });
-      add('button', TU.auto ? 'Auto-accelerate: On' : 'Auto-accelerate: Off', TU.auto ? 'sel h' : 'h', () => { TU.setAuto(!TU.auto); renderOv(); });
-      if (touchNote) add('small', touchNote);
-      touchNote = '';
-    }
-    add('h4', 'Driver Profile (PS3 Save)');
-    for (const p of PROFILES) {
-      add('button', `${p.name} · ${p.team}`, cfg.profile === p.dir ? 'sel' : '', () => {
-        cfg.profile = p.dir; cfg.drv = p.drv; cfg.tag = p.tag; saveCfg(cfg);
-        if (isMobile) relaunchCurrent();
-        else relaunch({ image: 'offline', env: {} });
-      });
-    }
-    add('h4', 'Online Tag');
-    const inp = document.createElement('input');
-    inp.maxLength = 15; inp.value = cfg.tag || ''; inp.placeholder = 'Tag (e.g. ALO)';
-    inp.onchange = () => { cfg.tag = (inp.value.trim() || 'Driver').slice(0, 15); saveCfg(cfg); };
-    ov.appendChild(inp);
-
     const relaunchCurrent = async () => {
       if (!onlineImage) return relaunch({ image: 'offline', env: {} });
       const activeTrack = CHILL_TRACK_LIST.find(t => t.cal === lobby.trackCal)?.id || bootEnv.F1CE_QR_TRACK || qs.get('F1CE_QR_TRACK') || 'bahrain';
       const activeCal = String(lobby.trackCal || bootEnv.F1CE_GP_CAL || TRACK_CAL[activeTrack] || 1);
       const room = bootEnv.F1CE_NET_ROOM || qs.get('F1CE_NET_ROOM') || 'gp-lobby';
-      // Check live /rooms before reloading so a reloading host never collides as a second host after migration.
       let role = bootEnv.F1CE_NET_ROLE || qs.get('F1CE_NET_ROLE') || 'join';
-      // A live /rooms stream already holds the active lobby (same as the join path above): skip the fetch (1 RTT).
       let act = window.fceRoomsStreamState?.connected ? (window.fceActiveLobby || null) : undefined;
       if (act === undefined) try {
         const rr = await fetch('/rooms', { cache: 'no-store' });
@@ -884,46 +977,112 @@
         env: { F1CE_QUICK_ONLINE: '1', F1CE_NET_ROOM: room, F1CE_NET_ROLE: role, F1CE_QR_TRACK: activeTrack, F1CE_GP_CAL: activeCal },
       });
     };
-    const activeMsaa = (PRESETS[cfg.quality]?.extra?.F1CE_MSAA) || '4';
-    add('h4', `Calidad / Quality (${PRESETS[cfg.quality]?.name || 'Ultra'} · ${cfg.scale} · ${activeMsaa}x MSAA)`);
+
+    const head = add('div', null, 'ov-head');
+    const titleEl = document.createElement('h4');
+    titleEl.style.margin = '0';
+    titleEl.textContent = ovView === 'controls' ? 'Controls' : ovView === 'advanced' ? 'Advanced' : 'Options';
+    const fpsEl = document.createElement('span');
+    fpsEl.id = 'ov-fps';
+    fpsEl.textContent = currentFps ? `${currentFps} fps` : '';
+    head.append(titleEl, fpsEl);
+
+    if (ovView === 'controls') {
+      const keys = add('div', null, 'ov-keys');
+      for (const [k, v] of [
+        ['WASD / Arrows', 'Drive / Steer'], ['Q / E', 'Shift Down / Up'],
+        ['Enter', 'Select'], ['Esc / Del', 'Back / Pause'],
+        ['I / J / K / L', 'Cam Orbit'], ['B / C', 'Look Back / Cam'],
+        ['F5 / F6 / F7', 'Pit Tyre / TC / ABS'], ['F3', 'FPS HUD'],
+      ]) {
+        const b = document.createElement('b'), s = document.createElement('span');
+        b.textContent = k; s.textContent = v; keys.append(b, s);
+      }
+      add('button', '← Back', 'ov-back', () => { ovView = 'main'; renderOv(); });
+      return;
+    }
+
+    if (ovView === 'advanced') {
+      add('button', '← Back', 'ov-back', () => { ovView = 'main'; renderOv(); });
+      add('h4', 'Driver Profile');
+      for (const p of PROFILES) {
+        add('button', `${p.name} · ${p.team}`, cfg.profile === p.dir ? 'sel' : '', () => {
+          cfg.profile = p.dir; cfg.drv = p.drv; cfg.tag = p.tag; saveCfg(cfg);
+          relaunch({ image: 'offline', env: {} });
+        });
+      }
+      add('h4', 'Online Tag');
+      const inp = document.createElement('input');
+      inp.maxLength = 15; inp.value = cfg.tag || ''; inp.placeholder = 'Tag (e.g. ALO)';
+      inp.onchange = () => { cfg.tag = (inp.value.trim() || 'Driver').slice(0, 15); saveCfg(cfg); window.fceUiRefresh?.(); };
+      ov.appendChild(inp);
+
+      add('h4', 'Display');
+      add('button', '1080p', cfg.scale === '1920x1080' ? 'sel h' : 'h', () => { cfg.quality = 'ultra'; cfg.scale = '1920x1080'; cfg.aniso = '16'; saveCfg(cfg); relaunchCurrent(); });
+      add('button', '720p', cfg.scale === '1280x720' ? 'sel h' : 'h', () => { cfg.scale = '1280x720'; saveCfg(cfg); relaunchCurrent(); });
+      add('button', '576p', cfg.scale === '576p' ? 'sel h' : 'h', () => { cfg.scale = '576p'; saveCfg(cfg); relaunchCurrent(); });
+      add('button', '480p', cfg.scale === '480p' ? 'sel h' : 'h', () => { cfg.scale = '480p'; saveCfg(cfg); relaunchCurrent(); });
+      add('button', '30 fps', !cfg.fps60 ? 'sel h' : 'h', () => { cfg.fps60 = false; saveCfg(cfg); relaunchCurrent(); });
+      add('button', '60 fps', cfg.fps60 ? 'sel h' : 'h', () => { cfg.fps60 = true; saveCfg(cfg); relaunchCurrent(); });
+      add('button', '16x AF', cfg.aniso === '16' ? 'sel h' : 'h', () => { cfg.aniso = '16'; saveCfg(cfg); relaunchCurrent(); });
+      add('button', '8x AF', cfg.aniso === '8' ? 'sel h' : 'h', () => { cfg.aniso = '8'; saveCfg(cfg); relaunchCurrent(); });
+      add('button', '4x AF', cfg.aniso === '4' ? 'sel h' : 'h', () => { cfg.aniso = '4'; saveCfg(cfg); relaunchCurrent(); });
+      add('button', 'AF off', cfg.aniso === '0' ? 'sel h' : 'h', () => { cfg.aniso = '0'; saveCfg(cfg); relaunchCurrent(); });
+
+      add('h4', 'Steering Feel');
+      for (const [v, lbl] of [['1', 'Responsive'], ['2', 'Direct'], ['0', 'Classic']]) {
+        add('button', lbl, cfg.steer === v ? 'sel t' : 't', () => { cfg.steer = v; saveCfg(cfg); relaunchCurrent(); });
+      }
+      add('h4', 'Kerb Physics');
+      for (const [v, lbl] of [['2', 'Pro / High'], ['1', 'Smooth'], ['0', 'Classic']]) {
+        add('button', lbl, cfg.kerbs === v ? 'sel t' : 't', () => { cfg.kerbs = v; saveCfg(cfg); relaunchCurrent(); });
+      }
+
+      add('h4', 'Tools');
+      add('button', cfg.fpsHud ? 'FPS HUD: On' : 'FPS HUD: Off', cfg.fpsHud ? 'sel h' : 'h', () => {
+        cfg.fpsHud = !cfg.fpsHud; saveCfg(cfg);
+        if (window.Module?.fceToggleFps) window.Module.fceToggleFps();
+        else relaunchCurrent();
+        renderOv();
+      });
+      const typing = !!window.Module?.fceGetTyping?.();
+      add('button', typing ? 'Type: ON' : 'Type (F2)', typing ? 'sel h' : 'h', () => {
+        window.Module?.fceSetTyping?.(!typing); renderOv();
+      });
+      add('button', 'Save Telemetry Log', '', downloadLog);
+      add('small', 'Display, profile & handling changes reload the game.');
+      return;
+    }
+
+    // Main compact view (NFSU overlay.js density)
+    const TU = globalThis.fceTouchUI;
+    if (TU) {
+      add('h4', 'Touch');
+      for (const [v, lbl] of [['wheel', 'Wheel'], ['tilt', 'Tilt'], ['arrows', 'Arrows']]) {
+        add('button', lbl, TU.steer === v ? 'sel t' : 't', async () => {
+          touchNote = (await TU.setSteer(v)) ? '' : 'Motion access denied in browser settings.';
+          renderOv();
+        });
+      }
+      if (TU.steer === 'tilt') {
+        for (const [v, lbl] of [['low', 'Gentle'], ['mid', 'Normal'], ['high', 'Sharp']]) {
+          add('button', lbl, TU.tilt === v ? 'sel t' : 't', () => { TU.setTilt(v); renderOv(); });
+        }
+        add('button', 'Center tilt', '', () => { TU.center(); touchNote = 'Tilt centered.'; renderOv(); });
+      }
+      add('button', TU.mirror ? 'Mirrored: On' : 'Mirrored: Off', TU.mirror ? 'sel h' : 'h', () => { TU.setMirror(!TU.mirror); renderOv(); });
+      add('button', TU.auto ? 'Auto-gas: On' : 'Auto-gas: Off', TU.auto ? 'sel h' : 'h', () => { TU.setAuto(!TU.auto); renderOv(); });
+      if (touchNote) add('small', touchNote);
+      touchNote = '';
+    }
+
+    add('h4', 'Quality');
     for (const [k, P] of Object.entries(PRESETS)) {
       const on = cfg.quality === k && cfg.scale === P.scale && cfg.aniso === P.aniso;
       add('button', P.name, on ? 'sel h' : 'h', () => { cfg.quality = k; cfg.scale = P.scale; cfg.aniso = P.aniso; saveCfg(cfg); relaunchCurrent(); });
     }
-    add('h4', 'Display');
-    add('button', '1080p', cfg.scale === '1920x1080' ? 'sel h' : 'h', () => { cfg.quality = 'ultra'; cfg.scale = '1920x1080'; cfg.aniso = '16'; saveCfg(cfg); relaunchCurrent(); });
-    add('button', '720p', cfg.scale === '1280x720' ? 'sel h' : 'h', () => { cfg.scale = '1280x720'; saveCfg(cfg); relaunchCurrent(); });
-    add('button', '576p', cfg.scale === '576p' ? 'sel h' : 'h', () => { cfg.scale = '576p'; saveCfg(cfg); relaunchCurrent(); });
-    add('button', '480p', cfg.scale === '480p' ? 'sel h' : 'h', () => { cfg.scale = '480p'; saveCfg(cfg); relaunchCurrent(); });
-    add('button', '30 fps', !cfg.fps60 ? 'sel h' : 'h', () => { cfg.fps60 = false; saveCfg(cfg); relaunchCurrent(); });
-    add('button', '60 fps', cfg.fps60 ? 'sel h' : 'h', () => { cfg.fps60 = true; saveCfg(cfg); relaunchCurrent(); });
-    add('button', '16x AF', cfg.aniso === '16' ? 'sel h' : 'h', () => { cfg.aniso = '16'; saveCfg(cfg); relaunchCurrent(); });
-    add('button', '8x AF', cfg.aniso === '8' ? 'sel h' : 'h', () => { cfg.aniso = '8'; saveCfg(cfg); relaunchCurrent(); });
-    add('button', '4x AF', cfg.aniso === '4' ? 'sel h' : 'h', () => { cfg.aniso = '4'; saveCfg(cfg); relaunchCurrent(); });
-    add('button', 'AF off', cfg.aniso === '0' ? 'sel h' : 'h', () => { cfg.aniso = '0'; saveCfg(cfg); relaunchCurrent(); });
-    add('button', cfg.fpsHud ? 'FPS HUD: On (F3)' : 'FPS HUD: Off (F3)', cfg.fpsHud ? 'sel' : '', () => {
-      cfg.fpsHud = !cfg.fpsHud; saveCfg(cfg);
-      if (window.Module?.fceToggleFps) window.Module.fceToggleFps();
-      else relaunchCurrent();
-      renderOv();
-    });
-    add('button', document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen', '', () => {
-      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(e => console.warn('[ui] fullscreen:', e));
-      else document.exitFullscreen?.().catch(e => console.warn('[ui] exitFullscreen:', e));
-      toggleOv(false);
-    });
 
-    add('h4', 'Steering Feel');
-    for (const [v, lbl] of [['1', 'Responsive'], ['2', 'Direct'], ['0', 'Classic']]) {
-      add('button', lbl, cfg.steer === v ? 'sel t' : 't', () => { cfg.steer = v; saveCfg(cfg); relaunchCurrent(); });
-    }
-    add('h4', 'Kerb Physics');
-    for (const [v, lbl] of [['2', 'Pro / High'], ['1', 'Smooth'], ['0', 'Classic']]) {
-      add('button', lbl, cfg.kerbs === v ? 'sel t' : 't', () => { cfg.kerbs = v; saveCfg(cfg); relaunchCurrent(); });
-    }
-
-    add('h4', 'Sound & Input');
-    add('button', cfg.muted ? 'Sound: Muted' : 'Sound: On', cfg.muted ? 'sel h' : 'h', () => {
+    add('button', cfg.muted ? 'Sound: Off' : 'Sound: On', cfg.muted ? 'sel h' : 'h', () => {
       cfg.muted = !cfg.muted;
       globalThis.fceMuted = !!cfg.muted;
       saveCfg(cfg);
@@ -933,49 +1092,79 @@
       }
       renderOv();
     });
-    const typing = !!window.Module?.fceGetTyping?.();
-    add('button', typing ? 'Type: ON (F2)' : 'Type (F2)', typing ? 'sel h' : 'h', () => {
-      window.Module?.fceSetTyping?.(!typing); renderOv();
+    add('button', document.fullscreenElement ? 'Exit Full' : 'Fullscreen', 'h', () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(e => console.warn('[ui] fullscreen:', e));
+      else document.exitFullscreen?.().catch(e => console.warn('[ui] exitFullscreen:', e));
+      toggleOv(false);
     });
 
-    add('h4', 'Tools');
-    if (isMobile) {
-      add('button', 'Change Lobby / Track', '', () => {
-        const u = new URL(location.href);
-        for (const k of [...u.searchParams.keys()]) {
-          if (k === 'fceImage' || k.startsWith('F1CE_')) u.searchParams.delete(k);
-        }
-        location.assign(u.toString());
-      });
-    } else if (onlineImage) {
+    if (onlineImage) {
       add('button', 'Return to Main Menu', '', () => relaunch({ image: 'offline', env: {} }));
     }
-    add('button', 'Save Telemetry Log', '', downloadLog);
-    if (!isMobile) {
-      add('h4', 'Controls & Track MFD');
-      const keys = add('div', null, 'ov-keys');
-      for (const [k, v] of [
-        ['WASD / Arrows', 'Drive / Steer'], ['Q / E', 'Shift Down / Up'],
-        ['I / J / K / L', 'Cam Orbit'], ['B / C', 'Look Back / Cam'],
-        ['F5 / F6 / F7', 'Pit Tyre / TC / ABS'], ['F3', 'FPS HUD'],
-      ]) {
-        const b = document.createElement('b'), s = document.createElement('span');
-        b.textContent = k; s.textContent = v; keys.append(b, s);
-      }
-    }
-    add('small', 'Profile, display & handling changes reload the game.');
+    add('button', 'Feedback', 'h', () => { toggleOv(false); feedbackOpen(); });
+    add('button', 'Controls', 'h', () => { ovView = 'controls'; renderOv(); });
+    add('button', 'Advanced', 'h', () => { ovView = 'advanced'; renderOv(); });
+    add('small', 'Quality changes reload the game.');
   }
+
+  // ---- Feedback box: the player's words plus build, session and place, POST /crash (deploy/worker.mjs). Sent only on SEND, so it
+  // has no host or ?crash=0 test, unlike the automatic beacons. ----
+  const fb = { on: false, busy: false, closeT: 0, where: '', driving: false };
+  const fbEl = document.getElementById('fb'), fbText = document.getElementById('fb-text'), fbMsg = document.getElementById('fb-msg'), fbSend = document.getElementById('fb-send');
+  const feedbackOpen = (where = '') => {
+    if (fb.on) return;
+    fb.where = ['menu', 'race', 'crash'].includes(where) ? where : noticeKind === 'crash' ? 'crash' : fb.driving ? 'race' : 'menu';
+    window.__fceEndNameEdit?.();
+    if (ov.classList.contains('on')) toggleOv(false);
+    window.Module?.fceClearKeys?.();
+    clearTimeout(fb.closeT);
+    fb.on = true; fbEl.hidden = false; fbMsg.textContent = ''; fbSend.textContent = 'Send'; fbSend.disabled = fb.busy;
+    fbText.focus();
+  };
+  const feedbackClose = () => { clearTimeout(fb.closeT); fb.on = false; fbEl.hidden = true; canvas.focus?.(); };
+  const feedbackSend = async () => {
+    const text = fbText.value.trim().slice(0, 600);
+    if (fb.busy) return;
+    if (!text) { fbMsg.textContent = 'Write something first.'; fbText.focus(); return; }
+    fb.busy = fbSend.disabled = true; fbMsg.textContent = 'Sending...';
+    let ok = false;
+    try {
+      const r = await fetch('/crash', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout?.(10000),
+        body: JSON.stringify({ format: 'fce-feedback-1', v: beaconV, build: pageBuild, engine: engineBuild, sid: beaconSid, t: Date.now(), text,
+          where: fb.where, state: curtainDone ? 'run' : 'load', ua: navigator.userAgent }) });
+      ok = r.ok;
+      if (!ok) console.warn(`[feedback] HTTP ${r.status}`);
+    } catch (e) { console.warn('[feedback] not sent:', e?.message || e); }
+    fb.busy = false;
+    if (ok) { fbText.value = ''; fbMsg.textContent = 'SENT, THANKS'; fb.closeT = setTimeout(feedbackClose, 1500); }
+    else { fbSend.disabled = false; fbSend.textContent = 'Retry'; fbMsg.textContent = 'Not sent. Your text is still here.'; }
+  };
+  fbSend.onclick = feedbackSend;
+  document.getElementById('fb-cancel').onclick = feedbackClose;
+  document.getElementById('notice-feedback').onclick = () => feedbackOpen();
+  window.fceFeedbackOpen = feedbackOpen;
+  addEventListener('keydown', e => {
+    if (!fb.on) return;
+    e.stopImmediatePropagation();   // the game never sees the typing; the textarea still gets its text
+    if (e.code === 'Escape') { e.preventDefault(); feedbackClose(); }
+    else if (e.key === 'Enter' && (e.repeat || e.ctrlKey || e.metaKey) && e.target === fbText) { e.preventDefault(); if (!e.repeat) feedbackSend(); }
+    else if (e.key === 'Tab') {   // focus stays in the box
+      const f = [fbText, document.getElementById('fb-cancel'), fbSend].filter(x => !x.disabled);
+      e.preventDefault(); f[(f.indexOf(document.activeElement) + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
+    }
+  }, true);
 
   // Telemetry, notices & frame presenter
   let noticeKind = '';
   const say = (kind, level, title, detail = '') => {
     if (noticeKind === 'crash' && kind !== 'crash') return;
-    if (kind === 'crash' || kind === 'coi') { try { crashSend(`${title}${detail ? ': ' + detail : ''}`); } catch (e) { console.debug('[beacon] skipped:', e?.message || e); } }
+    if (kind === 'crash') { try { crashSend(`${title}${detail ? ': ' + detail : ''}`); } catch (e) { console.debug('[beacon] skipped:', e?.message || e); } }
     noticeKind = kind;
     notice.className = `show ${level}`;
     noticeTitle.textContent = title; noticeDetail.textContent = detail;
     document.getElementById('notice-log').style.display = level === 'info' ? 'none' : '';
     document.getElementById('notice-reload').style.display = level === 'info' ? 'none' : '';
+    document.getElementById('notice-feedback').style.display = level === 'info' ? 'none' : '';
     console.log(`[perf] notice ${kind} t=${fceT()} ${title} ${detail}`);
   };
   const unsay = kind => { if (noticeKind === kind) { noticeKind = ''; notice.className = ''; } };
@@ -983,19 +1172,27 @@
 
   const t0 = performance.now(), secs = t => ((t - t0) / 1000).toFixed(1);
   globalThis.fceT = () => secs(performance.now());
-  let blackSince = 0, frames = 0, lastFrames = 0, last = t0, prev = 0, worst = 0, stalls = 0, logs = 0, longN = 0, longMax = 0;
+  let blackSince = 0, frames = 0, lastFrames = 0, last = t0, prev = 0, worst = 0, logs = 0, longN = 0, longMax = 0;
   let curtainDone = false, lastCurtainProbe = 0, funnelRunSent = false;
   // run = funnel reason for a successful boot ('' or 'timeout'); null = the curtain lifts on a failure (crash notice),
   // which must not count as 'run'. Every success path (picture, lobby ready, auto-login) sends exactly one 'run'.
+  // this browser booted the online image before (localStorage fce.online, set when ONLINE.BIN boots): only then the idle
+  // pre-warm of the online image after the curtain is worth its ~110 MB
+  const playedOnline = () => { try { return localStorage.getItem('fce.online') === '1'; } catch (e) { return false; } };
   const hideCurtain = (run = '') => {
     if (run !== null && !funnelRunSent) { funnelRunSent = true; funnelSend('run', run); }
     if (!curtainDone) {
       curtainDone = true;
+      window.Module?._f1ce_boot_visible?.();   // closes the boot turbo (host_web.cpp)
+      // the exact moment of the first picture (tools/boot_io_pace.mjs), not the next 1 s [perf] tick
+      if (run !== null) console.log(`[perf] first_picture t=${((performance.now() - t0) / 1000).toFixed(3)} luma=${luma()} run=${run || 'picture'}`);
       setBootProgress(100);
       loader.classList.add('gone');
-      // Idle pre-warm (desktop EBOOT): the online image and its first chunks land in OPFS while the player picks a
-      // profile, so Multiplayer > Grand Prix reloads warm. fceWarmOnline itself skips the online image and F1CE_OPFS=0.
-      if (!isMobile && !/[?&](F1CE_TRACK_WARM=0|F1CE_NO_WARM=1)/.test(location.search))
+      // Idle pre-warm (desktop EBOOT), only in a browser that has played online before: the online image is ~110 MB of
+      // downloads that nearly every visit never uses and that competes with
+      // the track load. Everyone else warms it on Multiplayer > Grand Prix Online (Lua F1CE_ONLINE_WARM) or when a
+      // join is queued. fceWarmOnline itself skips the online image and F1CE_OPFS=0.
+      if (playedOnline() && !/[?&](F1CE_TRACK_WARM=0|F1CE_NO_WARM=1)/.test(location.search))
         setTimeout(() => { window.fceWarmOnline?.(); }, 1500);
     }
   };
@@ -1010,9 +1207,22 @@
     return Math.round(sum / 144);
   };
   const all = [], perfLines = [], shots = [];
+  // Boot phases for the funnel beacon (ms since t0, first time each line is seen before the curtain lifts): where a slow
+  // boot goes on the players' machines.
+  const bootMarks = {};
+  // smoothness after the curtain (see smoothNote): track = seconds tallied when the first track file opened (-1: none
+  // yet), wat = the second of the longest frame, mhitch = hitch seconds before the track
+  const smooth = { fps: [], low: 0, hitch: 0, mhitch: 0, worst: 0, wat: -1, track: -1, sent: 0 };
+  const BOOT_MARKS = [['m_host', /^\[perf\] host init/], ['m_start', /^\[perf\] boot turbo x\d+ closed/],
+    ['m_prel', /rsx: prelink: all linked/], ['m_pipe', /rsx: pipeline warm-up: \d+ pipelines/]];
+  const markBoot = k => { if (!(k in bootMarks)) bootMarks[k] = Math.round(performance.now() - t0); };
   const captureLog = (prefix, orig) => (...a) => {
     const t = a.map(String).join(' ');
-    if (prefix === '[log] ' && t.startsWith('[perf]')) { all.push(t); perfLines.push(t); }
+    for (const [k, re] of BOOT_MARKS) if (!(k in bootMarks) && (!curtainDone || k === 'm_prel' || k === 'm_pipe') && re.test(t)) markBoot(k);   // (the prelink runs after the curtain: in 'perf')
+    if (prefix === '[log] ' && t.startsWith('[perf]')) {
+      all.push(t); perfLines.push(t);
+      if (smooth.track < 0 && curtainDone && t.startsWith('[perf] race start: track file')) smooth.track = smooth.fps.length;
+    }
     else { logs++; all.push(prefix + t); if (all.length > 200000) all.splice(0, 50000); }
     orig(...a);
   };
@@ -1042,11 +1252,22 @@
   // the one the running wasm was linked from (host_web.cpp web_engine_build). They differ only if a stale wasm runs.
   const pageBuild = document.querySelector('meta[name="fce-build"]')?.content || 'dev';
   let engineBuild = '';
+  let wasmRepinned = false;
   window.fceEngineBuild = s => {
     engineBuild = s;
     console.log(`[perf] engine build=${s}${s === pageBuild ? '' : ` MISMATCH page=${pageBuild}`}`);
+    // A ?v=<stamp> wasm is cached immutable for a year. If a mid-deploy window answered it with the old build's bytes,
+    // refetch it once past the HTTP cache so that entry is replaced and the next load runs the build the page names.
+    if (s !== pageBuild && wasmV && !wasmRepinned) {
+      wasmRepinned = true;
+      fetch(wasmSrc, { credentials: 'same-origin', cache: 'reload' })
+        .then(r => r.arrayBuffer().then(b => console.warn(`[wasm] stale ${wasmSrc} refetched past the HTTP cache: HTTP ${r.status}, ${MB(b.byteLength)} MB`)))
+        .catch(e => console.warn('[wasm] stale versioned wasm refetch failed:', e?.message || e));
+    }
   };
   const beaconCut = l => l.length > 300 ? l.slice(0, 300) + '...' : l;
+  // the embedding or linking site, origin only
+  const beaconRef = (() => { try { return document.referrer ? new URL(document.referrer).origin : ''; } catch { return ''; } })();
   const beaconOs = (u => /iPhone|iPad|iPod/.test(u) ? 'iOS' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows'
     : /Macintosh|Mac OS X/.test(u) ? 'macOS' : /CrOS/.test(u) ? 'ChromeOS' : /Linux/.test(u) ? 'Linux' : 'Other')(navigator.userAgent);
   const beaconBr = (u => /Edg\//.test(u) ? 'edge' : /OPR\//.test(u) ? 'opera' : /SamsungBrowser/.test(u) ? 'samsung' : /FxiOS|Firefox/.test(u) ? 'firefox'
@@ -1054,7 +1275,8 @@
   const beacon = (format, fields) => {
     if (!beaconOn) return;
     navigator.sendBeacon('/crash', new Blob([JSON.stringify({ format, v: beaconV, build: pageBuild, engine: engineBuild, sid: beaconSid, t: Date.now(), tr: Math.round(performance.now() - t0),
-      image: onlineImage ? 'online' : 'offline', mobile: isMobile, quality: cfg.quality || '', os: beaconOs, br: beaconBr, ...fields })], { type: 'application/json' }));
+      image: onlineImage ? 'online' : 'offline', mobile: false, quality: cfg.quality || '', os: beaconOs, br: beaconBr,
+      framed: window.top !== window.self, ref: beaconRef, sw: !!navigator.serviceWorker?.controller, ...fields })], { type: 'application/json' }));
   };
   // Funnel per page load: 'open' when the engine starts loading, then at most one ending: 'run' (the curtain lifted on a
   // real picture), 'stop' (a crash notice) or 'left' (closed or hidden while loading; hidden is soft, a later ending still goes).
@@ -1071,7 +1293,8 @@
     }
     if (ev === 'run') try { localStorage.fce_ran = '1'; } catch (e) { console.debug('[beacon] no localStorage:', e?.name || e); }
     beacon('fce-funnel-1', { ev, reason: String(reason).slice(0, 120), load_ms: Math.round(performance.now() - t0), n: funnel.n, had: funnel.had,
-      coi: crossOriginIsolated, coarse: matchMedia('(pointer: coarse)').matches, cores: navigator.hardwareConcurrency || 0, mem: navigator.deviceMemory || 0 });
+      coi: crossOriginIsolated, coarse: matchMedia('(pointer: coarse)').matches, cores: navigator.hardwareConcurrency || 0, mem: navigator.deviceMemory || 0,
+      ...(ev === 'open' ? {} : { ...bootMarks, frames, gpu: [String(gpu).slice(0, 160)], pc: gpuParallel }) });
   };
   const crashSend = stop => {
     if (crashSend.done) return;
@@ -1081,8 +1304,26 @@
       gpu: all.filter(l => /\[gpu\]|WebGL|renderer/i.test(l)).slice(0, 4).map(beaconCut), tail: all.slice(-40).map(beaconCut) });
     funnelSend('stop', stop);
   };
-  addEventListener('pagehide', () => funnelSend('left', curtainDone ? 'run' : 'load'));
+  // Smoothness after the curtain ('perf', the same funnel beacon): one tally per visible second of the [perf] line, sent at
+  // 60 s (the menus) and once more when the page goes away: median and 10th percentile fps, seconds under 25 fps, seconds
+  // holding a frame of 100 ms or more, the longest frame. Boot speed alone hid a menu that ran badly on a player's Mac.
+  const smoothNote = (fps, w) => {
+    if (!curtainDone || document.hidden || !fps || smooth.fps.length >= 7200) return;
+    if (w > smooth.worst) { smooth.worst = w; smooth.wat = smooth.fps.length; }
+    smooth.fps.push(fps); smooth.low += fps < 25; smooth.hitch += w >= 100; smooth.mhitch += w >= 100 && smooth.track < 0;
+    if (smooth.fps.length === 60) smoothSend('60s');
+  };
+  const smoothSend = why => {
+    if (smooth.fps.length < 10 || smooth.sent >= 2 || !funnel.opened) return;
+    smooth.sent++;
+    const f = [...smooth.fps].sort((a, b) => a - b);
+    beacon('fce-funnel-1', { ev: 'perf', reason: why, n: funnel.n, cores: navigator.hardwareConcurrency || 0, gpu: [String(gpu).slice(0, 160)], pc: gpuParallel,
+      m_prel: bootMarks.m_prel, m_pipe: bootMarks.m_pipe, p_secs: f.length, p_fps: f[f.length >> 1], p_fps10: f[Math.floor(f.length * 0.1)], p_low: smooth.low, p_hitch: smooth.hitch, p_worst: Math.round(smooth.worst),
+      p_wat: smooth.wat, p_track: smooth.track, p_mhitch: smooth.mhitch, arm: resolveArm ? 'rd' : 'c' });
+  };
+  addEventListener('pagehide', () => { funnelSend('left', curtainDone ? 'run' : 'load'); smoothSend('end'); });
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && curtainDone && smooth.fps.length >= 60) smoothSend('hidden');
     if (document.visibilityState !== 'hidden' || funnel.hid || curtainDone) return;
     funnel.hid = true; funnelSend('left', 'hidden', true);
   });
@@ -1097,13 +1338,37 @@
     const a = document.createElement('a');
     takeShot();
     const tail = window.Module?.fceLogTail ? window.Module.fceLogTail(4 << 20).split('\n').map(l => '[file] ' + l) : [];
-    a.href = URL.createObjectURL(new Blob([[...all, ...shots, ...tail].join('\n') + '\n'], { type: 'text/plain' }));
+    const url = URL.createObjectURL(new Blob([[...all, ...shots, ...tail].join('\n') + '\n'], { type: 'text/plain' }));
+    a.href = url;
     a.download = `fce-telemetry-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
   document.getElementById('notice-log').onclick = downloadLog;
 
   let lastLuma = 50, secTick = 0;
+  const noteLuma = (l, now) => {
+    lastLuma = l;
+    if (document.hidden) return;
+    if (l <= 2) {
+      if (!blackSince) blackSince = now;
+      if (now - blackSince >= 20000 && curtainDone) say('black', 'warn', 'The screen has been black for 20 s', 'The game is still drawing frames, so it may be loading. If it stays black, save the log and reload.');
+    } else {
+      blackSince = 0;
+      unsay('black');
+    }
+  };
+  // Once the race is on screen the black check reads the picture back in its own worker: the same readback on the page
+  // thread waits for the GPU and froze the game for ~125 ms every 3 s (measured in headless Chrome at 1080p).
+  const lumaWorker = typeof OffscreenCanvas !== 'undefined' && new Worker(URL.createObjectURL(new Blob([`
+    const x = new OffscreenCanvas(16, 9).getContext('2d', { willReadFrequently: true });
+    onmessage = e => {
+      x.drawImage(e.data, 0, 0, 16, 9); e.data.close();
+      const d = x.getImageData(0, 0, 16, 9).data;
+      let sum = 0; for (let i = 0; i < d.length; i += 4) sum += d[i] * .3 + d[i + 1] * .59 + d[i + 2] * .11;
+      postMessage(Math.round(sum / 144));
+    };`], { type: 'text/javascript' })));
+  if (lumaWorker) lumaWorker.onmessage = e => noteLuma(e.data, performance.now());
   const second = now => {
     const fps = frames - lastFrames;
     currentFps = fps;
@@ -1112,18 +1377,12 @@
     // black screens are always detected without adding per-second readback overhead.
     secTick++;
     const sampleLuma = fps && (!curtainDone || blackSince > 0 || fps < 15 || (secTick % 3) === 0);
-    const l = fps ? (sampleLuma ? (lastLuma = luma()) : lastLuma) : -1;
-    if (document.hidden) {
-      blackSince = 0;
-    } else if (l >= 0 && sampleLuma) {
-      if (l <= 2) {
-        if (!blackSince) blackSince = now;
-        if (now - blackSince >= 20000 && curtainDone) say('black', 'warn', 'The screen has been black for 20 s', 'The game is still drawing frames, so it may be loading. If it stays black, save the log and reload.');
-      } else {
-        blackSince = 0;
-        unsay('black');
-      }
-    }
+    if (sampleLuma && curtainDone && lumaWorker)
+      createImageBitmap(canvas).then(b => lumaWorker.postMessage(b, [b])).catch(e => console.debug('[luma] skipped:', e.message));
+    else if (sampleLuma) noteLuma(luma(), now);
+    if (document.hidden) blackSince = 0;
+    const l = fps ? lastLuma : -1;
+    smoothNote(fps, worst);
     console.log(`[perf] t=${secs(now)} fps=${fps} worst=${worst.toFixed(0)} luma=${l} long=${longN}/${longMax.toFixed(0)} logs=${logs} heap=${heap} vis=${document.visibilityState} under=${globalThis.fceUnder || 0}`);
     const fEl = document.getElementById('ov-fps');
     if (fEl) fEl.textContent = `${fps} fps`;
@@ -1134,12 +1393,14 @@
     if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; }
     if (presentMode === 'transfer') screen.transferFromImageBitmap(bmp);
     else { screen.drawImage(bmp, 0, 0); bmp.close(); }
-    frames++;
-    // probe by time, not frame count: every 8th frame was 1.6 s at the 5 fps of a loading scene
-    if (!curtainDone && (frames === 1 || performance.now() - lastCurtainProbe >= 100)) {
+    if (++frames === 1) markBoot('m_flip');
+    // probe by time, not frame count: every 8th frame was 1.6 s at the 5 fps of a loading scene; 33 ms so the curtain
+    // lifts within a frame or two of the first lit picture
+    if (!curtainDone && (frames === 1 || performance.now() - lastCurtainProbe >= 33)) {
       lastCurtainProbe = performance.now();
       const waitLobby = waitOnlineReady && performance.now() - t0 < 90000;
-      if (!waitLobby && (luma() > 5 || performance.now() - t0 > 92000)) hideCurtain(luma() > 5 ? '' : 'timeout');
+      const l = waitLobby ? 0 : luma();
+      if (!waitLobby && (l > 5 || performance.now() - t0 > 92000)) hideCurtain(l > 5 ? '' : 'timeout');
     }
     if (noticeKind === 'frozen') unsay('frozen');
     if (lastIoActive === 0 && !ioHideTimer && performance.now() - lastIoUpdate > 300 && ioPill.classList.contains('on')) scheduleIoHide(300);
@@ -1147,7 +1408,7 @@
     if (prev) {
       const gap = now - prev;
       worst = Math.max(worst, gap);
-      if (gap >= 250) { stalls++; console.log(`[perf] stall ${gap.toFixed(0)} ms ending t=${secs(now)} s`); }
+      if (gap >= 250) console.log(`[perf] stall ${gap.toFixed(0)} ms ending t=${secs(now)} s`);
     }
     prev = now;
     if (now - last >= 1000) second(now);
@@ -1169,6 +1430,7 @@
   }, 500);
 
   const onlineImage = qs.get('fceImage') === 'online' || (qs.get('fceImage') !== 'offline' && bootState?.image === 'online');
+  if (onlineImage) try { localStorage.setItem('fce.online', '1'); } catch (e) { console.debug('[warm] online flag:', e?.name || e); }
   let waitOnlineReady = onlineImage && !qs.get('F1CE_ONLINE_MANUAL');
   let bootClaim = onlineImage && bootState?.claim?.id ? bootState.claim : null;
   let claimRenewTimer = 0;
@@ -1197,7 +1459,7 @@
       fetch('/rooms/claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: snap.kind || 'gp', track: snap.track, id: snap.id, token: snap.token || '', renew: true }),
+        body: JSON.stringify({ kind: snap.kind || 'gp', track: snap.track, id: snap.id, token: snap.token || '', renew: true, tag: cfg.tag || 'Driver' }),
       }).then(r => r.ok ? r.json() : null).then(d => {
         if (d && d.claimed === false && bootClaim === snap) {
           bootClaim = null;
@@ -1235,7 +1497,7 @@
       }));
     } catch (e) { console.debug('[boot] session save skipped:', e); }
   }
-  const guestArgs = (Array.isArray(bootState?.guestArgs) ? bootState.guestArgs : history.state?.fceGuestArgs) || [];
+  const guestArgs = Array.isArray(bootState?.guestArgs) ? bootState.guestArgs : [];
 
 
   // Practice Ghost WebSocket (live zero-reload when launched from native Paddock, or from URL ?practiceTrack=)
@@ -1580,7 +1842,7 @@
   // starting: F_START arrived, the host's START RACE press is in flight (bar stays, button off);
   // startFailed: hle_online_qa.cpp gave up pressing it ([net] auto-start failed)
   // presence: ip -> 0 booting, 1 lobby, 2 racing (the room's F_READY trailer, hle_net.cpp "[net] ready")
-  const lobby = { phase: 'none', ready: false, peers: new Map(), presence: new Map(), cdEndAt: 0, tick: 0, starting: false, startingAt: 0, startTimer: 0, startFailed: false, trackCal: initCal, trackMode: 0, votes: new Map(), myVote: 0 };
+  const lobby = { phase: 'none', ready: false, peers: new Map(), presence: new Map(), cdEndAt: 0, tick: 0, starting: false, startingAt: 0, startTimer: 0, startFailed: false, trackCal: initCal, votes: new Map(), myVote: 0 };
   const clearStarting = () => {
     lobby.starting = false;
     lobby.startingAt = 0;
@@ -1678,30 +1940,182 @@
     }
     lbBtn.blur();   // a focused button takes Space (the game's key) and would toggle Unready mid-countdown
   });
-  // Main menus: tell this player when someone opens or joins the live lobby (the /rooms stream, host_web.cpp).
-  let lastLobby = null;
-  addEventListener('fce-rooms', e => {
-    const a = e.detail, was = lastLobby;
-    lastLobby = a && (a.online || 0) > 0 ? a : null;
-    if (onlineImage || launchInFlight || !lastLobby) return;
-    const what = lastLobby.kind === 'prac' ? 'Free Practice' : 'Grand Prix';
-    const where = String(lastLobby.track || '').toUpperCase();
-    const n = lastLobby.online | 0, max = lastLobby.max | 0;
-    if (!was || was.id !== lastLobby.id) info(`${what} lobby open: ${where}`, `${n}${max ? '/' + max : ''} driver${n === 1 ? '' : 's'} waiting. Main Menu > Multiplayer to join.`);
-    else if (n > (was.online | 0)) info(`A driver joined the ${where} lobby`, `${n}${max ? '/' + max : ''} drivers now. Main Menu > Multiplayer to join.`);
-  });
+  // ---- Online dash plumbing (Main Menu, drawn by the engine's Lua) ----
+  // Engine -> page: `[ui] main 1|0` (dash visible), `[ui] name edit` (NAME field selected). Page -> engine: Module.fcePublishUi(text)
+  // (host_web.cpp EM_JS around _f1ce_publish_ui_raw; the page itself cannot malloc). While editing, a window CAPTURE listener
+  // registered here, before the runtime installs its own key listeners (web_listen_keys: window keydown/keyup, bubble phase),
+  // swallows every key so the game never sees them and the on-screen keyboard never opens. The username is claimed on the
+  // Worker (POST /names/claim) and stored with its token in localStorage 'fce_name_v1'; cfg.tag is the one online name.
+  const NAME_KEY = 'fce_name_v1', NAME_MAX = 15;
+  const nm = { main: false, edit: false, text: '', prev: '', msg: '', avail: '', stored: null, offline: false, checkT: 0, seq: 0, editAt: 0, last: '' };
+  try {
+    const o = JSON.parse(localStorage.getItem(NAME_KEY) || 'null');
+    if (o && typeof o.name === 'string' && typeof o.token === 'string' && o.token) nm.stored = { name: o.name, token: o.token };
+  } catch (e) { console.debug('[name] read skipped:', e); }
+  const nameStore = (o) => {
+    nm.stored = o;
+    try { if (o) localStorage.setItem(NAME_KEY, JSON.stringify(o)); else localStorage.removeItem(NAME_KEY); }
+    catch (e) { console.debug('[name] write skipped:', e); }
+  };
+  // Claimed = the stored claim is for exactly the name in use (an Options edit of the tag makes it unclaimed again).
+  const nameClaimed = () => !!(nm.stored && nm.stored.name === cfg.tag);
+  const uiPublish = (force) => {
+    const M = window.Module;
+    const clean = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ');
+    const msg = nm.msg || (nm.offline ? 'OFFLINE' : nm.edit ? '' : nameClaimed() ? 'CLAIMED' : '');
+    const txt = [`name=${clean(cfg.tag || 'Driver')}`, `claimed=${nameClaimed() ? 1 : 0}`, `edit=${nm.edit ? 1 : 0}`, `text=${clean(nm.text)}`,
+      `msg=${clean(msg)}`, `avail=${nm.avail}`, `mobile=${isMobile ? 1 : 0}`].join('\n');
+    if (!force && txt === nm.last) return;
+    try {
+      if (typeof M?.fcePublishUi === 'function') M.fcePublishUi(txt);
+      else if (M?._f1ce_publish_ui_raw && M._malloc && M.HEAPU8) {   // direct route if a build exports the runtime helpers
+        const b = new TextEncoder().encode(txt), p = M._malloc(b.length + 1) >>> 0;
+        if (p) { M.HEAPU8.set(b, p); M.HEAPU8[p + b.length] = 0; M._f1ce_publish_ui_raw(p); M._free?.(p); }
+      } else return;   // old build without the export: no-op, resend on the next change
+      nm.last = txt;
+    } catch (e) { console.debug('[name] publish skipped:', e); }
+  };
+  window.fceUiRefresh = () => uiPublish(false);
+  const nameFetch = async (url, init) => {
+    const ac = new AbortController();
+    const tm = setTimeout(() => ac.abort(), 6000);
+    try {
+      const r = await fetch(url, { ...init, cache: 'no-store', signal: ac.signal });
+      let j = null;
+      try { j = await r.json(); } catch (e) { j = null; }
+      return { status: r.status, j };
+    } finally { clearTimeout(tm); }
+  };
+  const nameCheck = () => {
+    clearTimeout(nm.checkT);
+    const mySeq = ++nm.seq, t = nm.text;
+    if (!t) { nm.msg = ''; nm.avail = ''; return; }
+    // /names/check says "taken" for a name this player owns: answer locally (case-insensitive), no request
+    if (nameClaimed() && t.toLowerCase() === nm.stored.name.toLowerCase()) {
+      nm.msg = t === nm.stored.name ? 'CLAIMED' : 'AVAILABLE'; nm.avail = t === nm.stored.name ? '' : '1'; return;
+    }
+    nm.msg = 'CHECKING...'; nm.avail = '';
+    nm.checkT = setTimeout(async () => {
+      try {
+        const { status, j } = await nameFetch('/names/check?name=' + encodeURIComponent(t));
+        if (mySeq !== nm.seq || !nm.edit) return;
+        nm.offline = false;
+        if (status === 200 && j && j.ok) { nm.avail = j.available ? '1' : '0'; nm.msg = j.available ? 'AVAILABLE' : 'NAME TAKEN'; }
+        else if (status === 400) { nm.avail = '0'; nm.msg = 'INVALID'; }
+        else if (status === 429) { nm.avail = ''; nm.msg = 'SLOW DOWN'; }
+        else { nm.avail = ''; nm.msg = 'OFFLINE'; }
+      } catch (e) { if (mySeq !== nm.seq || !nm.edit) return; nm.avail = ''; nm.msg = 'OFFLINE'; }
+      uiPublish();
+    }, 300);
+  };
+  const nameEditEnd = () => {
+    if (!nm.edit) return;
+    nm.edit = false; nm.seq++;
+    clearTimeout(nm.checkT);
+    nm.text = ''; nm.avail = ''; nm.msg = '';
+    window.Module?.fceClearKeys?.();
+    uiPublish();
+  };
+  window.__fceEndNameEdit = nameEditEnd;
+  window.__fceNameEditing = () => nm.edit;
+  const nameEditBegin = () => {
+    if (nm.edit || isMobile) return;
+    nm.edit = true; nm.prev = cfg.tag || ''; nm.text = ''; nm.msg = ''; nm.avail = ''; nm.editAt = performance.now();
+    window.Module?.fceClearKeys?.();   // the Enter/Cross that selected the field must not stay pressed in the game
+    uiPublish(true);
+  };
+  const nameClaim = async () => {
+    const t = nm.text;
+    if (t.length < 3) { nm.msg = 'INVALID'; nm.avail = '0'; uiPublish(); return; }
+    if (nameClaimed() && t === nm.stored.name) { nameEditEnd(); return; }
+    const mySeq = ++nm.seq;
+    clearTimeout(nm.checkT);
+    nm.msg = 'CHECKING...'; nm.avail = ''; uiPublish();
+    try {
+      const { status, j } = await nameFetch('/names/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: t, ...(nm.stored?.token ? { token: nm.stored.token } : {}) }) });
+      if (!nm.edit || mySeq !== nm.seq) return;
+      nm.offline = false;
+      if (status === 200 && j && j.ok) {
+        const tok = String(j.token || nm.stored?.token || '');
+        const nameOk = String(j.name || t);
+        nameStore(tok ? { name: nameOk, token: tok } : null);
+        cfg.tag = nameOk;
+        saveCfg(cfg);
+        nameEditEnd();   // publishes claimed=1, msg=CLAIMED
+      } else {
+        nm.avail = '0';
+        nm.msg = status === 409 ? 'NAME TAKEN' : status === 400 || status === 413 ? 'INVALID' : status === 429 ? 'SLOW DOWN' : 'OFFLINE';
+        if (![409, 400, 413, 429].includes(status)) nm.avail = '';
+        uiPublish();
+      }
+    } catch (e) {
+      if (!nm.edit || mySeq !== nm.seq) return;
+      // offline: the typed name still becomes the local online name (unclaimed); it is claimed when the player edits again
+      nm.offline = true;
+      cfg.tag = t; saveCfg(cfg);
+      nameEditEnd();
+      uiPublish();
+    }
+  };
+  window.addEventListener('keydown', e => {
+    if (!nm.edit || window.fceLobbyOpen) return;
+    if (document.activeElement && document.activeElement.tagName === 'INPUT') return;   // the Options panel's own fields
+    e.stopImmediatePropagation();
+    if (e.ctrlKey || e.metaKey || e.altKey) return;   // browser shortcuts stay (the game still never sees them)
+    e.preventDefault();
+    const k = e.key;
+    if (k === 'Enter' || k === 'Escape') {
+      if (e.repeat || performance.now() - nm.editAt < 250) return;   // the press that opened the field is still down
+      if (k === 'Escape') nameEditEnd(); else nameClaim();
+      return;
+    }
+    if (k === 'Backspace') { if (nm.text) { nm.text = nm.text.slice(0, -1); nameCheck(); uiPublish(); } return; }
+    if (k.length === 1 && /[A-Za-z0-9_.-]/.test(k) && nm.text.length < NAME_MAX) { nm.text += k; nameCheck(); uiPublish(); }
+  }, true);
+  window.addEventListener('keyup', e => {
+    if (!nm.edit || window.fceLobbyOpen) return;
+    if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+    e.stopImmediatePropagation();
+    if (!(e.ctrlKey || e.metaKey || e.altKey)) e.preventDefault();
+  }, true);
+  // Engine print hook (called first thing by watch)
+  const uiWatch = t => {
+    let m;
+    if ((m = /\[ui\] main ([01])\b/.exec(t))) {
+      nm.main = m[1] === '1';
+      if (!nm.main) nameEditEnd();
+      else uiPublish(true);   // the engine's dash just appeared: send the full state once
+    } else if (/\[ui\] name edit\b/.test(t)) nameEditBegin();
+    else if (/\[ui\] feedback open\b/.test(t)) feedbackOpen();
+  };
+  // Silently confirm a stored claim (idempotent); offline keeps the local name. A taken/invalid answer drops the stored claim.
+  setTimeout(async () => {
+    const st = nm.stored;
+    if (!st || st.name !== cfg.tag) return;
+    try {
+      const { status, j } = await nameFetch('/names/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: st.name, token: st.token }) });
+      if (nm.stored !== st) return;
+      if (status === 200 && j && j.ok) { if (j.token && j.token !== st.token) nameStore({ name: st.name, token: String(j.token) }); nm.offline = false; }
+      else if (status === 409 || status === 400) { nameStore(null); }
+      else if (status !== 429) nm.offline = true;
+    } catch (e) { if (nm.stored === st) nm.offline = true; }
+    uiPublish();
+  }, 1500);
   const info = (title, detail) => { say('net', 'info', title, detail); clearTimeout(infoTimer); infoTimer = setTimeout(() => unsay('net'), 8000); };
   // the touch controls switch between race and menu layouts on the game's own drive line (host_web.cpp pad_state_first)
   const onDrive = t => {
     if (t.startsWith('[qa] drive ')) {
       const driving = t.endsWith('1');
-      if (driving) setLobbyPhase('race');
+      fb.driving = driving;
+      if (driving) { setLobbyPhase('race'); nameEditEnd(); }
       else if (lobby.phase === 'race') setLobbyPhase('none');
       globalThis.fceOnDrive?.(driving);
     }
   };
   const watch = t => {
     let m;
+    uiWatch(t);
     if ((m = /FATAL: (.*)/.exec(t)) ||
         (m = /unprotected Lua error[,:]?\s*(.*)/.exec(t)) ||
         (m = /(guest main thread exited.*)/.exec(t)) ||
@@ -1740,7 +2154,6 @@
       const mode = parseInt(m[2], 10) || 0;
       const prevCal = lobby.trackCal;
       lobby.trackCal = nextCal;
-      lobby.trackMode = mode;
       lobby.votes = new Map();
       if (m[3]) {
         for (const pair of m[3].split(',')) {
@@ -1804,9 +2217,13 @@
       mpToast('join', 'Reconnected to room', 'Multiplayer connection restored');
     } else if (/\[net\] room connection lost/.test(t)) {
       releaseBootClaim();
+      waitOnlineReady = false;
       setLobbyPhase('none');
-      mpToast('depart', 'Connection to room lost', 'Reload or return to Main Menu');
-      say('room', 'warn', 'Lost connection to the multiplayer room', 'Reload to rejoin or open Options to return to the Main Menu.');
+      hideCurtain(null);
+      if (!roomRejected) {
+        mpToast('depart', 'Connection to room lost', 'Reload or return to Main Menu');
+        say('room', 'warn', 'Lost connection to the multiplayer room', 'Reload to rejoin or open Options to return to the Main Menu.');
+      }
     } else if ((m = /\[net\] room rejected: (.*)/.exec(t))) {
       roomRejected = m[1] || 'unknown reason';
       releaseBootClaim();
@@ -1836,12 +2253,6 @@
       }
       roomPeers = now;
       renderLobbyBar();
-    } else if (/\[net\] room connection lost/.test(t)) {
-      releaseBootClaim();
-      waitOnlineReady = false;
-      setLobbyPhase('none');
-      hideCurtain(null);
-      if (!roomRejected) say('room', 'warn', 'Lost connection to the online room', 'Reload or open Options to return to the Main Menu.');
     }
   };
   addEventListener('error', e => { if (/RuntimeError|Aborted|out of bounds/.test(e.message)) { releaseBootClaim(); hideCurtain(null); say('crash', 'error', 'The game crashed', e.message); } });
@@ -1856,24 +2267,16 @@
     }, 500);
   }
 
-  const gpu = (() => {
-    try {
-      if (typeof OffscreenCanvas === 'undefined') return 'no-offscreen';
-      const g = new OffscreenCanvas(1, 1).getContext('webgl2');
-      if (!g) return 'no-webgl2';
-      const x = g.getExtension('WEBGL_debug_renderer_info');
-      const r = x ? g.getParameter(x.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER);
-      g.getExtension('WEBGL_lose_context')?.loseContext();
-      return r;
-    } catch (e) {
-      console.warn('[gpu] probe:', e);
-      return '?';
-    }
-  })();
-  console.log(`[perf] start ${new Date().toISOString()} ${location.search.replace(/((?:PASSWORD|KEY|TOKEN)[^=&]*=)[^&]*/gi, '$1***')} build=${pageBuild} t0=${Date.now() - Math.round(performance.now() - t0)} cores=${navigator.hardwareConcurrency} gpu=${gpu} dpr=${devicePixelRatio} win=${innerWidth}x${innerHeight} ua=${navigator.userAgent}`);
-
   const wasmUrl = onlineImage ? 'f1ce_online.wasm' : 'f1ce.wasm';
   const wasmStem = wasmUrl.replace(/\.wasm$/, '');
+  // A clean build stamp names one wasm, so the engine is fetched as <wasm>?v=<stamp>: the server answers it immutable,
+  // the HTTP cache keeps it, and V8 stores and reuses its compiled code with that entry (a warm boot skips the compile).
+  // "+dirty" (two dirty builds share one stamp) and "dev" are not versions: they keep the ETag + OPFS path below.
+  // Versioned immutable HTTP wasm (for V8 compiled code cache) requires HTTPS so browsers send Accept-Encoding: br
+  // (4.8 MB fits in HTTP disk cache; uncompressed 52 MB over plain HTTP exceeds Chrome's per-entry HTTP cache cap -> use OPFS).
+  const wasmV = (location.protocol === 'https:' || /[?&]F1CE_HTTP_WASM=1/.test(location.search)) && /^[0-9a-f]{8,64}$/i.test(pageBuild) ? pageBuild : '';
+  const versioned = name => wasmV ? `${name}?v=${wasmV}` : name;
+  const wasmSrc = versioned(wasmUrl);
   const bootImage = onlineImage ? 'ONLINE' : 'EBOOT';
   const sleepMs = ms => new Promise(r => setTimeout(r, ms));
   const MB = n => (n / 1048576).toFixed(1);
@@ -1904,6 +2307,7 @@
   let stage = '';
   const dl = { got: 0, total: 0, t: performance.now(), ui: 0 };
   const status = (pct, st) => {
+    if (pct === 82) markBoot('m_wasm');
     if (st) stage = st;
     let msg = stage;
     if (dl.total > dl.got) {
@@ -1953,7 +2357,7 @@
   // weakens it on compressed answers). The data file name carries the tag hash, so meta and bytes cannot mix versions.
   const normTag = t => (t || '').trim().replace(/^W\//i, '');
   const wasmCachePromise = (async () => {
-    if (/[?&]F1CE_OPFS=0/.test(location.search) || !navigator.storage?.getDirectory) return null;
+    if (wasmV || /[?&]F1CE_OPFS=0/.test(location.search) || !navigator.storage?.getDirectory) return null;
     try {
       const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('fce-wasm-v1', { create: true });
       let meta = null;
@@ -1973,6 +2377,10 @@
         if (dead) return;
         dead = true;
         console.debug('[wasm] cache write skipped:', e?.name || e);
+        if (!closed) {
+          closed = true;
+          w.abort().catch(err => console.debug('[wasm] abort after write error skipped:', err?.name || err));
+        }
       };
       const run = f => (chain = chain.then(() => (dead ? undefined : f())).catch(fail));
       return {
@@ -2011,6 +2419,13 @@
       // Independent fetches run at once (was 5 serial round trips): the online wasm into fce-wasm-v1, the JS into the
       // HTTP cache, ONLINE.BIN into fce-boot-v1 behind the manifest, and the measured disc chunk list.
       const wasmTask = (async () => {
+        if (wasmV) {   // versioned page: the online boot loads f1ce_online.wasm?v=<stamp> from the HTTP cache, not OPFS
+          const r = await fetch(`f1ce_online.wasm?v=${wasmV}`, { credentials: 'same-origin' });
+          if (!r.ok || !r.body) { r.body?.cancel().catch(e => console.debug('[warm] cancel:', e?.name || e)); return r.status; }
+          const reader = r.body.getReader();   // drained, not kept: the HTTP cache stores the entry once the body completes
+          while (!(await reader.read()).done);
+          return r.status;
+        }
         const dir = await root.getDirectoryHandle('fce-wasm-v1', { create: true });
         let meta = null;
         try { meta = JSON.parse(await (await (await dir.getFileHandle('f1ce_online.json')).getFile()).text()); } catch (e) { if (e?.name !== 'NotFoundError') console.debug('[warm] wasm meta:', e?.name || e); }
@@ -2031,28 +2446,35 @@
         } else r.body?.cancel().catch(e => console.debug('[warm] cancel:', e?.name || e));
         return r.status;
       })();
-      fetch('f1ce_online.js').then(x => x.ok ? x.arrayBuffer() : null).catch(e => console.debug('[warm] js:', e?.message || e));   // HTTP cache, revalidated by ETag
+      fetch(versioned('f1ce_online.js')).then(x => x.ok ? x.arrayBuffer() : null).catch(e => console.debug('[warm] js:', e?.message || e));   // HTTP cache, revalidated by ETag
       const manifestTask = fetch('data_manifest.json').then(mr => { if (!mr.ok) throw new Error('data_manifest.json HTTP ' + mr.status); return mr.json(); });
       const warmTask = fetch('online_warm.json').then(wr => { if (!wr.ok) throw new Error('online_warm.json HTTP ' + wr.status); return wr.json(); });
       const base = new URL('PS3_GAME/', location.href);
       const binTask = manifestTask.then(async (m) => {
-        const bin = 'USRDIR/ONLINE.BIN', size = m.files[bin], url = new URL(bin, base).href;
+        const bin = 'USRDIR/ONLINE.BIN', size = m.files[bin], url = discUrl(m, bin, base);
         const boot = await root.getDirectoryHandle('fce-boot-v1', { create: true });
         const key = 'boot_' + fnv(url + '|' + size) + '.bin';
         let have = false;
         try { have = (await (await boot.getFileHandle(key)).getFile()).size === size; } catch (e) { if (e?.name !== 'NotFoundError') console.debug('[warm] boot cache:', e?.name || e); }
+        let state = have ? 'cached' : 'skipped';
         if (!have && size) {
-          const br = await fetch(url);
-          if (br.ok) {
-            const bytes = new Uint8Array(await br.arrayBuffer());
-            if (bytes.length === size) {
+          // the decrypted ONLINE.elf comes as brotli grid chunks (manifest brc), like the boot preload below
+          const parts = await Promise.all(((m.brc || []).includes(bin) ? gridSpans(size).map((_, i) => `${url}.brc/${i}`) : [url])
+            .map(u => fetch(u).then(r => r.ok ? r.arrayBuffer() : null)));
+          if (parts.every(Boolean)) {
+            const bytes = new Uint8Array(size);
+            let o = 0;
+            for (const p of parts) { if (o + p.byteLength <= size) bytes.set(new Uint8Array(p), o); o += p.byteLength; }
+            if (o === size) {
+              state = 'fetched';
               // A second tab warming at once holds the writable (NoModificationAllowedError): its copy wins, ours is skipped.
-              try { const w = await (await boot.getFileHandle(key, { create: true })).createWritable(); await w.write(bytes); await w.close(); }
-              catch (e) { console.warn('[warm] ONLINE.BIN write skipped:', e?.name || e); }
+              let w = null;
+              try { w = await (await boot.getFileHandle(key, { create: true })).createWritable(); await w.write(bytes); await w.close(); w = null; }
+              catch (e) { if (w) await w.abort().catch(ae => console.debug('[warm] ONLINE.BIN abort:', ae?.name || ae)); console.warn('[warm] ONLINE.BIN write skipped:', e?.name || e); }
             }
           }
         }
-        return have;
+        return state;
       });
       // allSettled: a failed side task must not reset `warmed` while wasmTask still streams into its OPFS sink
       // (a retry would open a second sink on f1ce_online.wasm). Only the manifest and warm list are required.
@@ -2060,25 +2482,25 @@
       for (const [what, st] of [['wasm', wasmS], ['ONLINE.BIN', binS]]) if (st.status === 'rejected') console.warn(`[warm] ${what}:`, st.reason?.message || st.reason);
       if (manifestS.status === 'rejected') throw manifestS.reason;
       if (warmS.status === 'rejected') throw warmS.reason;
-      const wasmStatus = wasmS.status === 'fulfilled' ? wasmS.value : 'failed', manifest = manifestS.value, warm = warmS.value, have = binS.status === 'fulfilled' && binS.value;
+      const wasmStatus = wasmS.status === 'fulfilled' ? wasmS.value : 'failed', manifest = manifestS.value, warm = warmS.value, binState = binS.status === 'fulfilled' ? binS.value : 'failed';
       const files = manifest.files, r = { status: wasmStatus };
       const w = globalThis.__fceIoWorker;
       const items = [];
       for (const [path, f] of Object.entries(warm.files || {})) {
         if (files[path] !== f.size || !w) continue;
-        const u = new URL(path.split('/').map(encodeURIComponent).join('/'), base).href;
+        const u = discUrl(manifest, path, base);
         for (const [first, length] of f.chunks) items.push({ url: u, size: f.size, first, length });
       }
-      if (w && items.length) w.postMessage({ cmd: 'warm', track: 'online-boot', items });
-      console.log(`[warm] online image: wasm ${r.status}, ONLINE.BIN ${have ? 'cached' : 'fetched'}, ${items.length} disc chunks queued (${((performance.now() - t) / 1000).toFixed(1)} s)`);
+      if (w && items.length) { warmTrack = ''; w.postMessage({ cmd: 'warm', track: 'online-boot', items }); }
+      console.log(`[warm] online image: wasm ${r.status}, ONLINE.BIN ${binState}, ${items.length} disc chunks queued (${((performance.now() - t) / 1000).toFixed(1)} s)`);
+      if (wasmS.status === 'rejected' || binS.status === 'rejected') warmed = false;
     } catch (e) { warmed = false; console.warn('[warm] online image:', e?.message || e); }   // every task has settled here
   };
   // Online boot with a known circuit (a GP join/host carries F1CE_QR_TRACK / F1CE_GP_CAL): queue its race reads as soon as
   // the IO worker exists instead of waiting for the lobby (unityLocalHome, ~6 s in).
   if (onlineImage && !/[?&](F1CE_TRACK_WARM=0|F1CE_NO_WARM=1)/.test(location.search)) {
-    const calTrack = { 1: 'bahrain', 3: 'melbourne', 7: 'monaco', 8: 'silverstone', 9: 'canada', 15: 'monza', 17: 'suzuka', 18: 'brazil' };
     const cal = parseInt(qs.get('F1CE_GP_CAL') || bootEnv.F1CE_GP_CAL || '', 10);
-    const bootTrack = qs.get('F1CE_QR_TRACK') || bootEnv.F1CE_QR_TRACK || calTrack[cal] || '';
+    const bootTrack = qs.get('F1CE_QR_TRACK') || bootEnv.F1CE_QR_TRACK || CHILL_TRACK_LIST.find(t => t.cal === cal)?.id || '';
     if (bootTrack) {
       const t0w = performance.now();
       const poll = setInterval(() => {
@@ -2119,13 +2541,16 @@
       const m = await warmManifest, files = m.files, brcSet = new Set(m.brc || []), base = new URL('PS3_GAME/', location.href);
       if (warmTrack !== name) return;
       const items = [], add = (p, spans) => {
-        const size = files[p], url = new URL(p.split('/').map(encodeURIComponent).join('/'), base).href;
+        const size = files[p], url = discUrl(m, p, base);
         for (const [first, length] of spans) items.push({ url, size, first, length });
       };
       if (name.endsWith('.wad')) {   // GP Online (hle_online_qa.cpp, a lobby opened): the race load's reads, measured
         if (!files[`USRDIR/${name}`]) { warmTrack = ''; return; }   // 2026-12-05 (net_gp_race.sh own1/own2): all of <track>.wad + these
         add(`USRDIR/${name}`, gridSpans(files[`USRDIR/${name}`]));   // online.wad grid chunks (held ones are skipped)
-        if (files['USRDIR/online.wad']) add('USRDIR/online.wad', gridSpans(files['USRDIR/online.wad'], [0, 1, 2, 10, 12, 14, 26, 28, 30, 52]));
+        // Skip retail-offset online.wad chunk hints when serving unpacked WADs (> 400 MiB, matching fs.cpp).
+        if (files['USRDIR/online.wad'] && files['USRDIR/online.wad'] < 400 * 1048576) {
+          add('USRDIR/online.wad', gridSpans(files['USRDIR/online.wad'], [0, 1, 2, 10, 12, 14, 26, 28, 30, 52]));
+        }
         globalThis.__fceIoWorker.postMessage({ cmd: 'warm', track: name, items });
         console.log(`[warm] track ${name} (online lobby): ${items.length} chunks, ${(items.reduce((n, x) => n + x.length, 0) / 1048576).toFixed(0)} MB queued`);
         return;
@@ -2135,21 +2560,24 @@
                                                    p.startsWith('USRDIR/tracks/crowds/'));
       if (!paths.some(p => p.endsWith(`/${name}.tbf`))) { warmTrack = ''; return; }
       paths.sort((a, b) => rank(a) - rank(b));
-      if (files['USRDIR/offline.wad']) add('USRDIR/offline.wad', OFFLINE_RACE_SPANS);   // the race's exact offline.wad requests first
+      const retailOffline = files['USRDIR/offline.wad'] && files['USRDIR/offline.wad'] < 600 * 1048576;
+      if (retailOffline) add('USRDIR/offline.wad', OFFLINE_RACE_SPANS);   // the race's exact offline.wad requests first
       for (const p of paths) {
         const size = files[p];
         add(p, brcSet.has(p) || size > 8388608 ? gridSpans(size) : [[0, size]]);
       }
-      if (files['USRDIR/offline.wad']) add('USRDIR/offline.wad', gridSpans(files['USRDIR/offline.wad'], OFFLINE_RACE_CHUNKS));
+      if (retailOffline) add('USRDIR/offline.wad', gridSpans(files['USRDIR/offline.wad'], OFFLINE_RACE_CHUNKS));
       globalThis.__fceIoWorker.postMessage({ cmd: 'warm', track: name, items });
       console.log(`[warm] track ${name} (${hint ? 'game' : 'last raced'}): ${paths.length} files, ${items.length} chunks, ` +
                   `${(items.reduce((n, x) => n + x.length, 0) / 1048576).toFixed(0)} MB queued`);
     } catch (e) { if (warmTrack === name) warmTrack = ''; console.warn('[warm] track:', e?.message || e); }
   };
-  const wasmFetchPromise = wasmCachePromise.then(c => fetchRetry(wasmUrl, {
-    credentials: 'same-origin', ...(c?.meta ? { headers: { 'If-None-Match': c.meta.raw } } : {}),
-  }, { label: wasmUrl }));
-  wasmFetchPromise.catch(e => console.debug('[wasm] prefetch error (handled at instantiate):', e?.message || e)); // reported by instantiateWasm
+  const wasmFetchPromise = !crossOriginIsolated ? null
+    : wasmV ? fetchRetry(wasmSrc, { credentials: 'same-origin' }, { label: wasmUrl })
+    : wasmCachePromise.then(c => fetchRetry(wasmUrl, {
+      credentials: 'same-origin', ...(c?.meta ? { headers: { 'If-None-Match': c.meta.raw } } : {}),
+    }, { label: wasmUrl }));
+  wasmFetchPromise?.catch(e => console.debug('[wasm] prefetch error (handled at instantiate):', e?.message || e)); // reported by instantiateWasm
 
   // Network answer -> instance, streaming compile while the bytes go to OPFS in the same pass (no second 52 MB buffer).
   const streamWasm = async (res, cache, imports) => {
@@ -2206,7 +2634,12 @@
     return await WebAssembly.instantiate(buf, imports);
   };
 
-  const bootPreloadPromise = (async () => {
+  // A disc file's URL. alias: an unpacked archive (tools/stage_unpacked_disc.py) is served under its own name, so the
+  // retail bytes at the old URL never meet the unpacked layout's offsets (or the reverse) in a browser or edge cache.
+  function discUrl(manifest, path, base) {
+    return new URL((manifest.alias?.[path] || path).split('/').map(encodeURIComponent).join('/'), base).href;
+  }
+  const bootPreloadPromise = !crossOriginIsolated ? null : (async () => {
     const manifestUrl = 'data_manifest.json';
     const base = new URL('PS3_GAME/', location.href);
     const response = await fetchRetry(manifestUrl, {}, { label: manifestUrl, headerMs: 8000 });
@@ -2218,8 +2651,7 @@
           !Number.isSafeInteger(size) || size < 0) {
         throw new Error('invalid manifest entry: ' + path);
       }
-      const url = new URL(parts.map(encodeURIComponent).join('/'), base).href;
-      return [path, size, url];
+      return [path, size, discUrl(manifest, path, base)];
     });
     let opfsDir = null;
     try {
@@ -2228,6 +2660,15 @@
       }
     } catch (e) { console.debug('[boot] opfs unavailable:', e); }
     const loaderFiles = [`USRDIR/${bootImage}.BIN`, 'PARAM.SFO'];
+    // A file listed in brc (the decrypted EBOOT.elf / ONLINE.elf, 2.4 / 3.0 MB of brotli for 8.3 / 10.2 MB) comes as its
+    // grid chunks in parallel, decoded by the browser; the runtime takes the ELF and checks its image hash.
+    const brcSet = new Set(manifest.brc || []);
+    const fetchFile = async (name, url, size, label) => {
+      if (!brcSet.has(name)) return fetchBytes(url, size, label);
+      const out = new Uint8Array(size);
+      await Promise.all(gridSpans(size).map(async ([first, length], i) => out.set(await fetchBytes(`${url}.brc/${i}`, length, `${label}#${i}`), first)));
+      return out;
+    };
     const boot = await Promise.all(loaderFiles.map(async name => {
       const file = files.find(([path]) => path === name);
       if (!file) throw new Error('missing from manifest: ' + name);
@@ -2244,24 +2685,48 @@
         } catch (e) { console.debug('[boot] opfs cache miss:', name, e?.name || e); }
       }
       dl.total += size;
-      const bytes = await fetchBytes(url, size, name.split('/').pop());
+      const bytes = await fetchFile(name, url, size, name.split('/').pop());
       if (opfsDir) {
         (async () => {
+          let w = null;
           try {
             const fh = await opfsDir.getFileHandle(cacheKey, { create: true });
             if (typeof fh.createWritable === 'function') {
-              const w = await fh.createWritable();
+              w = await fh.createWritable();
               await w.write(bytes);
               await w.close();
+              w = null;
             }
-          } catch (e) { console.debug('[boot] opfs write skipped:', name, e?.name || e); }
+          } catch (e) {
+            if (w) await w.abort().catch(ae => console.debug('[boot] opfs abort:', ae?.name || ae));
+            console.debug('[boot] opfs write skipped:', name, e?.name || e);
+          }
         })();
       }
       return [name, bytes];
     }));
     return { files, boot, brc: manifest.brc || [] };
   })();
-  bootPreloadPromise.catch(e => console.debug('[boot] preload error (handled by data_boot):', e?.message || e));
+  bootPreloadPromise?.catch(e => console.debug('[boot] preload error (handled by data_boot):', e?.message || e));
+  // The throwaway WebGL2 context (tens of ms, synchronous) runs after the engine and manifest fetches are in flight;
+  // nothing above logs, so [perf] start stays the session's first line.
+  let gpuParallel = false;
+  const gpu = (() => {
+    try {
+      if (typeof OffscreenCanvas === 'undefined') return 'no-offscreen';
+      const g = new OffscreenCanvas(1, 1).getContext('webgl2');
+      if (!g) return 'no-webgl2';
+      const x = g.getExtension('WEBGL_debug_renderer_info');
+      const r = x ? g.getParameter(x.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER);
+      gpuParallel = !!g.getExtension('KHR_parallel_shader_compile');
+      g.getExtension('WEBGL_lose_context')?.loseContext();
+      return r;
+    } catch (e) {
+      console.warn('[gpu] probe:', e);
+      return '?';
+    }
+  })();
+  console.log(`[perf] start ${new Date().toISOString()} ${location.search.replace(/((?:PASSWORD|KEY|TOKEN)[^=&]*=)[^&]*/gi, '$1***')} build=${pageBuild} t0=${Date.now() - Math.round(performance.now() - t0)} cores=${navigator.hardwareConcurrency} gpu=${gpu} dpr=${devicePixelRatio} win=${innerWidth}x${innerHeight} ua=${navigator.userAgent}`);
 
   // Online image: the disc ranges ONLINE.BIN reads up to the lobby (online_warm.json, measured, in first-fetch order) go to
   // the IO worker as a prefetch plan the moment it starts, so ~140 demand reads one round trip each become 8 fetches in
@@ -2289,16 +2754,40 @@
     fceBootPreload: bootPreloadPromise,
     arguments: ['/PS3_GAME', ...guestArgs.flatMap(arg => ['--guest-arg', arg])],
     fceExitspawn: (stem, args) => {
-      if (isMobile && stem !== 'f1ce_online') {
-        const u = new URL(location.href);
-        for (const k of [...u.searchParams.keys()]) if (k === 'fceImage' || k.startsWith('F1CE_')) u.searchParams.delete(k);
-        location.assign(u.toString());
-        return;
-      }
       relaunch({ image: stem === 'f1ce_online' ? 'online' : 'offline', guestArgs: args || [], env: stem === 'f1ce_online' ? { F1CE_QUICK_ONLINE: '1' } : {} });
     },
     instantiateWasm: (imports, successCallback) => {
       (async () => {
+        if (wasmV) {
+          // The fetch Response itself goes to instantiateStreaming (no copy, no OPFS tee): only then can V8 attach its
+          // compiled code to the HTTP cache entry and reuse it on the next boot.
+          const res = await wasmFetchPromise;
+          if (!res.ok) throw new Error(wasmSrc + ' returned HTTP ' + res.status);
+          beaconV = normTag(res.headers.get('etag') || '').replace(/"/g, '').slice(0, 16) || wasmV.slice(0, 16);
+          status(6, onlineImage ? 'Connecting to F1 Online Multiplayer... loading engine' : 'Loading engine...');
+          const tc = performance.now();
+          let instResult;
+          try {
+            instResult = await WebAssembly.instantiateStreaming(res, imports);
+          } catch (e) {
+            // Even LinkError can happen if a mid-deploy cache hit returned an older wasm under ?v=<new>; one reload
+            // refetch self-heals the 1-year immutable entry before surfacing a genuine mismatch.
+            console.warn('[wasm] versioned streaming instantiate failed, refetching past the HTTP cache:', e);
+            const r2 = await fetchRetry(wasmSrc, { credentials: 'same-origin', cache: 'reload' }, { label: wasmUrl });
+            if (!r2.ok) throw new Error(wasmSrc + ' returned HTTP ' + r2.status);
+            const buf = await r2.arrayBuffer();
+            status(72, 'Compiling engine...');
+            instResult = await WebAssembly.instantiate(buf, imports);
+          }
+          // Resource Timing says whether the bytes came from the HTTP cache: transferSize 0 = cache hit, > 0 = network.
+          const rt = performance.getEntriesByName(new URL(wasmSrc, location.href).href).pop();
+          const how = !rt || rt.transferSize === undefined ? 'stream' : rt.transferSize === 0 ? 'hit' : 'miss';
+          const size = rt?.decodedBodySize || Number(res.headers.get('content-length')) || 0;
+          console.log(`[perf] wasm http ${how} ${MB(size)} MB compiled in ${(performance.now() - tc).toFixed(0)} ms`);
+          status(82, `Loading ${bootImage}.BIN & driver saves...`);
+          successCallback(instResult.instance, instResult.module);
+          return;
+        }
         const cache = await wasmCachePromise;
         let res = await wasmFetchPromise;
         beaconV = normTag(res.headers.get('etag') || cache?.meta?.tag || '').replace(/"/g, '').slice(0, 16);
@@ -2354,29 +2843,67 @@
     loadMsg.textContent = 'WebGL2 is not available in this browser.';
     say('crash', 'error', 'WebGL2 is not available', 'This browser has WebGL2 turned off or blocked. Turn on hardware acceleration (Chrome: Settings > System), or open f1champs.cc in another browser, then reload.');
   }
-  if (!crossOriginIsolated) {
-    loadMsg.textContent = 'Open this link in Safari or Chrome (in-app browsers block crossOriginIsolated / SharedArrayBuffer).';
-    say('crash', 'error', 'Browser isolation unavailable', 'Open f1champs.cc directly in Safari or Chrome (in-app WebViews disable SharedArrayBuffer).');
+  // A software renderer (Windows WARP "Microsoft Basic Render Driver", SwiftShader, llvmpipe) draws on the CPU:
+  // 2-24 fps on every preset. It also happens on machines with a good graphics card, when the browser turned its GPU off
+  // for the session. Restarting the browser brings it back; the game still runs meanwhile.
+  if (!noGl && /Basic Render Driver|SwiftShader|llvmpipe/i.test(gpu)) {
+    say('gpu', 'warn', 'Your browser is not using the graphics card', 'The game will run slowly. Close every browser window and open it again; if this stays, turn on hardware acceleration (Chrome: Settings > System) and update the graphics driver.');
+    document.getElementById('notice-reload').style.display = 'none';
+    setTimeout(() => unsay('gpu'), 45000);
   }
-  const launchEngine = () => {
+  // Not isolated: either another site shows the game in a frame (isolation has to come from the top page), or a school
+  // filter / proxy dropped the COOP/COEP headers (common on school Chromebooks). A frame gets a link
+  // out; otherwise coi-sw.js puts the headers back and the page reloads once.
+  let restoring = false;
+  if (!crossOriginIsolated) {
+    const framed = window.top !== window.self;
+    const refused = why => {
+      const msg = framed ? 'This page shows the game inside a frame. Open it in its own tab.'
+        : 'Open f1champs.cc directly in Chrome, Edge, Firefox or Safari (in-app browsers block the game).';
+      loadMsg.textContent = msg;
+      say('crash', 'error', 'Browser isolation unavailable', `${msg} (${why})`);
+      if (framed) {
+        const a = Object.assign(document.createElement('a'), { href: location.href, target: '_blank', rel: 'noopener', textContent: 'Open in a new tab' });
+        a.style.cssText = 'color:#fff;font-weight:700;text-decoration:underline;margin-left:8px';
+        noticeDetail.append(a);
+      }
+    };
+    if (!framed && !noGl && isSecureContext && navigator.serviceWorker && !sessionStorage.getItem('fce.coi')) {
+      restoring = true;
+      sessionStorage.setItem('fce.coi', '1');
+      loadMsg.textContent = 'Preparing your browser...';
+      navigator.serviceWorker.register('coi-sw.js').then(() => navigator.serviceWorker.ready).then(() => location.reload())
+        .catch(e => { refused(`service worker: ${e?.name || e}`); window.__fceCloseEarlyPresence?.(); hideCurtain(null); });
+    } else refused(framed ? 'framed' : 'headers missing');
+  }
+  const launchEngine = (attempt = 0) => {
     const bootScript = document.createElement('script');
-    bootScript.src = onlineImage ? 'f1ce_online.js' : 'f1ce.js';
+    // Same ?v=<stamp> as the wasm: every pthread worker loads this URL, and a no-cache one made each of them revalidate
+    // in turn (one round trip per worker, ~2.6 s for the 10-worker pool at 250 ms RTT).
+    bootScript.src = versioned(onlineImage ? 'f1ce_online.js' : 'f1ce.js');
     bootScript.onerror = () => {
+      // a dropped connection (live: 'Could not load f1ce.js', 2-5 a day, 15-18 Dec): two more tries before the notice
+      if (attempt < 2) {
+        console.warn(`[boot] ${bootScript.getAttribute('src')} failed, retry ${attempt + 1}/2`);
+        bootScript.remove();
+        setTimeout(() => launchEngine(attempt + 1), 1000 * (attempt + 1));
+        return;
+      }
       releaseBootClaim();
       hideCurtain(null);
       const src = bootScript.getAttribute('src');
       loadMsg.textContent = `Could not load ${src}`;
       say('crash', 'error', 'The engine script could not be loaded', `Could not load ${src}. Check the connection and reload.`);
     };
-    console.log(`[fce] boot ${bootImage}.BIN`);
+    if (!attempt) console.log(`[fce] boot ${bootImage}.BIN`);
     document.head.append(bootScript);
   };
 
   if (crossOriginIsolated && !noGl) {
     launchEngine();
-  } else {
+  } else if (!restoring) {
+    window.__fceCloseEarlyPresence?.();
     hideCurtain(null);
-    say('coi', 'error', 'SharedArrayBuffer unavailable', 'This page requires Cross-Origin Isolation (COOP/COEP headers) to run WebAssembly threads.');
   }
 })();
 </script>
@@ -2400,7 +2927,7 @@
 (() => {
   const q = new URLSearchParams(location.search);
   const want = q.get('touch') === '1' || (navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches);
-  if (!want || q.get('touch') === '0') return;
+  if (!want || q.get('touch') === '0' || document.getElementById('mob-gate')?.classList.contains('on')) return;
   const KEY = 'fce.touch';
   const LOCKS = { low: 35, mid: 25, high: 15 };   // tilt degrees for full lock (Carleton study: +-25 deg range)
   const S = (() => {

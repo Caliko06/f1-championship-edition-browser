@@ -32,6 +32,17 @@ endif()
 set(F1CE_DISC_DIR "${_default_disc}" CACHE PATH "Path to unpacked PS3_GAME disc directory")
 unset(_default_disc)
 
+# S4 design C, the default: serve a staged PS3_GAME whose Wad archives hold every entry decoded (Wad::open skips LZSS
+# when stored == size) under their own names (offline.u1.wad, manifest "alias"), so tools/stage_brc.py brotli-compresses
+# them. Cold boot to the first picture at 20 Mbit/s 150 ms: 89.7 -> 70.9 MB on the wire, 37.6 -> 30.9 s (2026-12-17).
+# OFF serves the retail disc unchanged.
+option(F1CE_UNPACKED_WADS "Stage and serve unpacked WADs (tools/stage_unpacked_disc.py)" ON)
+set(_site_disc "${F1CE_DISC_DIR}")
+if(F1CE_UNPACKED_WADS)
+  set(_site_disc "${CMAKE_BINARY_DIR}/disc_unpacked/PS3_GAME")
+  set(_staged_sizes "${CMAKE_BINARY_DIR}/disc_unpacked/sizes.json")
+endif()
+
 set(F1CE_SITE_OUTPUTS)
 
 foreach(target IN ITEMS f1ce f1ce_online)
@@ -57,26 +68,42 @@ foreach(target IN ITEMS f1ce f1ce_online)
     endif()
   endforeach()
 
+  if(APPLE OR CMAKE_HOST_APPLE)
+    set(_stage_copy cp -c)
+  else()
+    set(_stage_copy ${CMAKE_COMMAND} -E copy)
+  endif()
+
   add_custom_command(
     OUTPUT "${F1CE_SITE_DIR}/${target}.js" "${F1CE_SITE_DIR}/${target}.wasm"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${F1CE_SITE_DIR}"
     COMMAND ${CMAKE_COMMAND} -E rm -f "${F1CE_SITE_DIR}/${target}.js" "${F1CE_SITE_DIR}/${target}.wasm" "${F1CE_SITE_DIR}/${target}.wasm.br"
-    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:${target}>" "${F1CE_SITE_DIR}/${target}.js"
-    COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_BINARY_DIR}/${target}.wasm" "${F1CE_SITE_DIR}/${target}.wasm"
+    COMMAND ${_stage_copy} "$<TARGET_FILE:${target}>" "${F1CE_SITE_DIR}/${target}.js"
+    COMMAND ${_stage_copy} "${CMAKE_BINARY_DIR}/${target}.wasm" "${F1CE_SITE_DIR}/${target}.wasm"
     DEPENDS ${target}
     COMMENT "Staging ${target}.{js,wasm} -> ${F1CE_SITE_DIR}"
   )
   list(APPEND F1CE_SITE_OUTPUTS "${F1CE_SITE_DIR}/${target}.js" "${F1CE_SITE_DIR}/${target}.wasm")
 endforeach()
 
-add_custom_command(
-  OUTPUT "${F1CE_SITE_DIR}/index.html"
-  COMMAND ${CMAKE_COMMAND} -E make_directory "${F1CE_SITE_DIR}"
-  COMMAND "${Python3_EXECUTABLE}" "${F1CE_STAMP_REPO}/tools/build_stamp.py" --html "${F1CE_STAMP_CPP}"
-    "${CMAKE_CURRENT_LIST_DIR}/index.html" "${F1CE_SITE_DIR}/index.html"
-  DEPENDS "${CMAKE_CURRENT_LIST_DIR}/index.html" "${F1CE_STAMP_CPP}" f1ce_stamp
-  COMMENT "Staging index.html (build stamp) -> ${F1CE_SITE_DIR}"
-)
+if(TARGET f1ce_stamp)
+  add_custom_command(
+    OUTPUT "${F1CE_SITE_DIR}/index.html"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${F1CE_SITE_DIR}"
+    COMMAND "${Python3_EXECUTABLE}" "${F1CE_STAMP_REPO}/tools/build_stamp.py" --html "${F1CE_STAMP_CPP}"
+      "${CMAKE_CURRENT_LIST_DIR}/index.html" "${F1CE_SITE_DIR}/index.html"
+    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/index.html" "${F1CE_STAMP_CPP}" f1ce_stamp
+    COMMENT "Staging index.html (build stamp) -> ${F1CE_SITE_DIR}"
+  )
+else()
+  add_custom_command(
+    OUTPUT "${F1CE_SITE_DIR}/index.html"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${F1CE_SITE_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_LIST_DIR}/index.html" "${F1CE_SITE_DIR}/index.html"
+    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/index.html"
+    COMMENT "Staging index.html -> ${F1CE_SITE_DIR}"
+  )
+endif()
 list(APPEND F1CE_SITE_OUTPUTS "${F1CE_SITE_DIR}/index.html")
 
 add_custom_command(
@@ -97,6 +124,36 @@ add_custom_command(
 )
 list(APPEND F1CE_SITE_OUTPUTS "${F1CE_SITE_DIR}/online_warm.json")
 
+# public/: what crawlers, link previews and the browser chrome fetch (robots, sitemap, llms.txt, manifest, icons, og.jpg,
+# the loader frame). Served as-is; deploy/worker.mjs PUBLIC lists the same names.
+file(GLOB F1CE_PUBLIC CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/public/*")
+foreach(_pub IN LISTS F1CE_PUBLIC)
+  get_filename_component(_name "${_pub}" NAME)
+  add_custom_command(
+    OUTPUT "${F1CE_SITE_DIR}/${_name}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${F1CE_SITE_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_pub}" "${F1CE_SITE_DIR}/${_name}"
+    DEPENDS "${_pub}"
+  )
+  list(APPEND F1CE_SITE_OUTPUTS "${F1CE_SITE_DIR}/${_name}")
+endforeach()
+
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/shader_seed.bin.br")
+  find_program(F1CE_NODE_EXE NAMES node REQUIRED)
+  # Stage shader_seed.bin first, then shader_seed.bin.br so .br mtime >= raw mtime (serve.py .br freshness rule).
+  add_custom_command(
+    OUTPUT "${F1CE_SITE_DIR}/shader_seed.bin" "${F1CE_SITE_DIR}/shader_seed.bin.br"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${F1CE_SITE_DIR}"
+    COMMAND "${F1CE_NODE_EXE}" -e "const fs=require('fs'),z=require('zlib');fs.writeFileSync(process.argv[2],z.brotliDecompressSync(fs.readFileSync(process.argv[1])))"
+      "${CMAKE_CURRENT_LIST_DIR}/shader_seed.bin.br" "${F1CE_SITE_DIR}/shader_seed.bin"
+    COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_LIST_DIR}/shader_seed.bin.br" "${F1CE_SITE_DIR}/shader_seed.bin.br"
+    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/shader_seed.bin.br"
+    COMMENT "Staging shader_seed.bin{,.br} -> ${F1CE_SITE_DIR}"
+    VERBATIM
+  )
+  list(APPEND F1CE_SITE_OUTPUTS "${F1CE_SITE_DIR}/shader_seed.bin" "${F1CE_SITE_DIR}/shader_seed.bin.br")
+endif()
+
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(_manifest_script "${F1CE_REPO_ROOT}/tools/make_manifest_web.py")
 if(EXISTS "${F1CE_DISC_DIR}/PARAM.SFO" AND EXISTS "${_manifest_script}")
@@ -104,21 +161,54 @@ if(EXISTS "${F1CE_DISC_DIR}/PARAM.SFO" AND EXISTS "${_manifest_script}")
   if(EXISTS "${F1CE_DATA_MANIFEST}")
     list(APPEND _manifest_deps "${F1CE_DATA_MANIFEST}")
   endif()
+  set(_manifest_extra)
+  if(F1CE_UNPACKED_WADS)
+    # The decrypted executables (EBOOT.elf, ONLINE.elf) come from tools/dump_elf, a host tool built with the system
+    # compiler (this tree cross-compiles with em++).
+    set(_dump_elf "${CMAKE_BINARY_DIR}/dump_elf")
+    add_custom_command(
+      OUTPUT "${_dump_elf}"
+      COMMAND c++ -std=c++17 -O2 -I "${F1CE_REPO_ROOT}/src" -o "${_dump_elf}"
+        "${F1CE_REPO_ROOT}/tools/dump_elf.cpp" "${F1CE_REPO_ROOT}/src/runtime/self_decrypt.cpp"
+      DEPENDS "${F1CE_REPO_ROOT}/tools/dump_elf.cpp" "${F1CE_REPO_ROOT}/src/runtime/self_decrypt.cpp"
+      COMMENT "Building the host tool dump_elf"
+    )
+    add_custom_command(
+      OUTPUT "${_staged_sizes}"
+      COMMAND "${Python3_EXECUTABLE}" "${F1CE_REPO_ROOT}/tools/stage_unpacked_disc.py"
+        "${F1CE_DISC_DIR}" "${_site_disc}" --emit-sizes-json "${_staged_sizes}" --dump-elf "${_dump_elf}"
+      DEPENDS "${F1CE_REPO_ROOT}/tools/stage_unpacked_disc.py" "${F1CE_REPO_ROOT}/tools/unpack_wad.py" "${_dump_elf}"
+        "${F1CE_DISC_DIR}/PARAM.SFO"
+      COMMENT "Staging unpacked WADs -> ${_site_disc}"
+      USES_TERMINAL
+    )
+    list(APPEND _manifest_deps "${_staged_sizes}")
+    set(_manifest_extra --sizes-json "${_staged_sizes}")
+  endif()
   add_custom_command(
     OUTPUT "${F1CE_SITE_DIR}/data_manifest.json"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${F1CE_SITE_DIR}"
     COMMAND "${Python3_EXECUTABLE}" "${_manifest_script}"
       "${F1CE_SITE_DIR}/data_manifest.json"
-      --disc "${F1CE_DISC_DIR}"
+      --disc "${_site_disc}"
       --manifest "${F1CE_DATA_MANIFEST}"
+      ${_manifest_extra}
     DEPENDS ${_manifest_deps}
     COMMENT "Generating data_manifest.json (${F1CE_DATA_MANIFEST}) -> ${F1CE_SITE_DIR}"
   )
   list(APPEND F1CE_SITE_OUTPUTS "${F1CE_SITE_DIR}/data_manifest.json")
 
+  # Repoint a symlink left by the other F1CE_UNPACKED_WADS mode; a real directory is never touched.
+  if(IS_SYMLINK "${F1CE_SITE_DIR}/PS3_GAME")
+    file(READ_SYMLINK "${F1CE_SITE_DIR}/PS3_GAME" _site_link)
+    if(NOT _site_link STREQUAL _site_disc)
+      file(REMOVE "${F1CE_SITE_DIR}/PS3_GAME")
+    endif()
+    unset(_site_link)
+  endif()
   if(NOT EXISTS "${F1CE_SITE_DIR}/PS3_GAME" AND NOT IS_SYMLINK "${F1CE_SITE_DIR}/PS3_GAME")
     file(MAKE_DIRECTORY "${F1CE_SITE_DIR}")
-    file(CREATE_LINK "${F1CE_DISC_DIR}" "${F1CE_SITE_DIR}/PS3_GAME" SYMBOLIC)
+    file(CREATE_LINK "${_site_disc}" "${F1CE_SITE_DIR}/PS3_GAME" SYMBOLIC)
   endif()
 else()
   message(STATUS "F1CE site staging: disc not found at '${F1CE_DISC_DIR}' — skipping data_manifest.json generation (set -DF1CE_DISC_DIR=...)")

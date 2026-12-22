@@ -12,11 +12,6 @@
 #include <vector>
 #ifdef F1CE_HOST_WEB
 // Browser process replacement lives in host_web.cpp.
-#elif defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <shellapi.h>
 #else
 #include <spawn.h>
 extern char** environ;
@@ -106,18 +101,10 @@ LoadedProcess load_elf(const std::vector<u8>& d) {
 #ifndef F1CE_HOST_WEB
 bool spawn_sibling(const char* stem, const std::string& game, const std::vector<std::string>& guest_args) {
     namespace fs = std::filesystem;
-#ifdef _WIN32
-    wchar_t self[32768];
-    const DWORD n = GetModuleFileNameW(nullptr, self, 32768);
-    if (!n || n >= 32768) return false;
-    const fs::path me(self);
-    const std::wstring ext = me.extension().wstring();
-#else
     std::error_code ec;
     const fs::path me = fs::read_symlink("/proc/self/exe", ec);
     if (ec) return false;
     const std::string ext;
-#endif
     const std::string mine = PATH_STR(me.stem());
     const std::string base = g_online_image ? "f1ce_online" : "f1ce";
     fs::path exe = me.parent_path() / fs::u8path(std::string(stem));
@@ -131,39 +118,11 @@ bool spawn_sibling(const char* stem, const std::string& game, const std::vector<
     for (const std::string& a : guest_args) argv.insert(argv.end(), {"--guest-arg", a});
     LOG_I("starting %s", argv[0].c_str());
     std::fflush(nullptr);
-#ifdef _WIN32
-    // CommandLineToArgvW quoting: backslashes double only before a quote
-    std::wstring cmd;
-    for (const std::string& a : argv) {
-        const std::wstring w = fs::u8path(a).wstring();
-        if (!cmd.empty()) cmd += L' ';
-        cmd += L'"';
-        size_t bs = 0;
-        for (wchar_t ch : w) {
-            if (ch == L'\\') { bs++; continue; }
-            cmd.append(ch == L'"' ? 2 * bs + 1 : bs, L'\\');
-            bs = 0;
-            cmd += ch;
-        }
-        cmd.append(2 * bs, L'\\');
-        cmd += L'"';
-    }
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    // (no console window of its own when this one has none: started by the launcher)
-    const DWORD flags = GetConsoleWindow() ? 0 : CREATE_NO_WINDOW;
-    if (!CreateProcessW(exe.wstring().c_str(), cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, nullptr, &si, &pi)) return false;
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return true;
-#else
     std::vector<char*> cargv;
     for (std::string& a : argv) cargv.push_back(a.data());
     cargv.push_back(nullptr);
     pid_t pid;
     return posix_spawn(&pid, argv[0].c_str(), nullptr, nullptr, cargv.data(), environ) == 0;
-#endif
 }
 #endif
 
@@ -171,12 +130,8 @@ void limit_cpus();   // core.cpp
 
 // The session's real configuration in one line: every F1CE_* in the environment (URL query, boot state, shell), and
 // any that no code in this tree reads, which is a typo or a removed flag (registry: census/flags.tsv, tools/flags.py).
-#ifdef _WIN32
-#define F1CE_ENVIRON _environ
-#else
 extern char** environ;
 #define F1CE_ENVIRON environ
-#endif
 static void print_flags() {
     static const char* const known[] = {
 #include "flags_known.inc"
@@ -205,15 +160,6 @@ int main(int argc, char** argv) {
     std::string game = "PS3_GAME";
     std::vector<std::string> guest_args;
     std::vector<std::string> args(argv, argv + argc);
-#ifdef _WIN32
-    // argv is in the ANSI code page, which mangles accented folder names (C:\Users\José\...): take the UTF-16
-    // command line and keep the arguments as UTF-8 like every other path here
-    if (wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
-        args.clear();
-        for (int i = 0; i < argc; i++) args.push_back(PATH_STR(fs::path(wargv[i])));
-        LocalFree(wargv);
-    }
-#endif
     for (int i = 1; i < argc; i++) {
         const std::string& a = args[i];
         if (a == "--room") {   // a multiplayer room alone, no game (hle_net.cpp)

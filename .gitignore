@@ -4,6 +4,7 @@ game/
 # Upstream reference checkout (read-only, not vendored)
 up/
 # Derived from the disc
+src/wasm/shader_seed.bin.br
 census/*.elf
 census/*.BIN
 # Build, QA, and local tooling artifacts

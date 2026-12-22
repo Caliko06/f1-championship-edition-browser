@@ -3,7 +3,7 @@
 # One lane = one tree (main or a worktree) = its own src, build, site and port under ~/fce-lanes/<lane>, so lanes never
 # build into each other. Runs take slots: SLOTS (default 4) functional runs at once per machine; a perf run (scenario
 # quickrace*, or PERF=1) takes two, so at most two other games share the machine while frames are measured.
-# Env: LANE SCEN QUERY SNAP STUCK_S PERF J BASE_SITE (site with PS3_GAME + data_manifest.json) BASE_GEN (src/generated)
+# Env: LANE SCEN QUERY SNAP STUCK_S PERF J MODEST BASE_SITE (site with PS3_GAME + data_manifest.json) BASE_GEN (src/generated)
 # Anything this lane used to throw away goes to $R/lane.log instead.
 set -uo pipefail
 export PATH=$HOME/.local/node/bin:/opt/homebrew/bin:$PATH
@@ -69,7 +69,7 @@ done
 cd "$R" && rm -rf qa-out && mkdir qa-out
 fails=0; set -f   # step lists like ArrowDown*4 are not globs
 for s in $SCEN; do
-  QUERY="${QUERY:-}" SNAP="${SNAP:-}" STUCK_S="${STUCK_S:-45}" node tools/qa.mjs "http://127.0.0.1:$PORT/" "$s" qa-out || fails=$((fails + 1))
+  QUERY="${QUERY:-}" SNAP="${SNAP:-}" STUCK_S="${STUCK_S:-45}" ${MODEST:+taskpolicy -b} node tools/qa.mjs "http://127.0.0.1:$PORT/" "$s" qa-out || fails=$((fails + 1))
 done
 set +f
 if command -v sips >/dev/null; then for f in qa-out/*.png qa-out/*.jpg; do [ -f "$f" ] && sips -Z 640 "$f" >> "$LOG" 2>&1; done; fi

@@ -2,7 +2,10 @@
 """Write the browser's data_manifest.json from the unpacked PS3_GAME disc."""
 
 import argparse, csv, json
+import sys
 from pathlib import Path, PurePosixPath
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stage_unpacked_disc import served_rel  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DISC_CANDIDATES = (
@@ -46,8 +49,14 @@ def chill_rows(disc):
     return out
 
 
-def build_index(manifest, disc):
+def build_index(manifest, disc, staged=None):
+    """staged: {USRDIR-relative path: bytes} from tools/stage_unpacked_disc.py --emit-sizes-json, or None.
+
+    With it, a census row may differ in size only where the staged tree rewrote the file (an unpacked .wad) and
+    holds exactly the staged size; every listed path must match its staged size. Without it, census sizes are strict.
+    """
     files = {"PARAM.SFO": (disc / "PARAM.SFO").stat().st_size}
+    alias = {}
     key = str(manifest)
     if key == "all": rows = disc_rows(disc)
     elif key == "lean": rows = lean_rows(disc)
@@ -63,6 +72,10 @@ def build_index(manifest, disc):
             raise ValueError(f"invalid USRDIR path: {raw}")
         name, size = f"USRDIR/{raw}", int(row["bytes"])
         file = disc / name
+        if staged is not None and raw in staged and staged[raw] != size:   # unpacked: served under its own name
+            size = staged[raw]
+            alias[name] = served_rel(name)
+            file = disc / alias[name]
         if name in files or not file.is_file() or file.stat().st_size != size:
             raise ValueError(f"duplicate or disc size mismatch: {name} ({size} bytes)")
         files[name] = size
@@ -75,7 +88,7 @@ def build_index(manifest, disc):
             entry = (node, i == len(parts))
             if seen.setdefault(node.lower(), entry) != entry:
                 raise ValueError(f"case or file/directory collision: {node}")
-    return {"files": files}
+    return {"files": files, "alias": alias} if alias else {"files": files}
 
 
 def main():
@@ -83,13 +96,22 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--disc", type=Path, default=DEFAULT_DISC)
     p.add_argument("--manifest", type=Path, default=ROOT / "census/manifest_min.tsv")
+    p.add_argument("--sizes-json", type=Path,
+                   help="S4 unpacked-WAD staging: accept the staged sizes from tools/stage_unpacked_disc.py "
+                        "--emit-sizes-json (--disc must be that staged PS3_GAME)")
     args = p.parse_args()
     try:
-        index = build_index(args.manifest, args.disc)
+        staged = None
+        if args.sizes_json:
+            staged = json.loads(args.sizes_json.read_text(encoding="utf-8"))
+            if not isinstance(staged, dict) or not all(isinstance(v, int) for v in staged.values()):
+                raise ValueError(f"{args.sizes_json}: expected {{path: bytes}}")
+        index = build_index(args.manifest, args.disc, staged)
         if args.output.is_file() and (args.output.parent / "brc").is_dir():
             prev = json.loads(args.output.read_text(encoding="utf-8"))
             if isinstance(prev.get("brc"), list):
-                brc = [p for p in prev["brc"] if p in index["files"]]
+                prev_files = prev.get("files") if isinstance(prev.get("files"), dict) else {}
+                brc = [p for p in prev["brc"] if p in index["files"] and prev_files.get(p) == index["files"][p]]
                 if brc:
                     index["brc"] = brc
         args.output.write_text(json.dumps(index, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")

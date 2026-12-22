@@ -344,6 +344,16 @@ EM_JS(void, web_listen_keys, (void* keys, void* kbRing), {
     });
     window.addEventListener('blur', () => HEAPU8.fill(0, keys, keys + 34));
     Module['fceClearKeys'] = () => HEAPU8.fill(0, keys, keys + 34);
+    // the page's online-name state for the Main Menu dash (index.html; f1ce_publish_ui_raw, F1CE_UI_SYNC)
+    Module['fcePublishUi'] = (txt) => {
+        const bytes = new TextEncoder().encode(String(txt || ""));
+        const ptr = _malloc(bytes.length + 1) >>> 0;
+        if (!ptr) return;
+        HEAPU8.set(bytes, ptr);
+        HEAPU8[ptr + bytes.length] = 0;
+        Module["_f1ce_publish_ui_raw"](ptr);
+        _free(ptr);
+    };
 });
 EM_JS(void, web_listen_pads, (void* raw, void* rumble), {
     // Gamepad API (W3C "standard" mapping): the page thread publishes one raw frame per animation frame into the shared
@@ -505,12 +515,11 @@ EM_JS(void, web_init_practice, (void* local_buf, void* ghost_buf), {
             if (Module['_f1ce_practice_set_active']) Module['_f1ce_practice_set_active'](on ? 1 : 0);
         },
         getLocalPose() {
-            const full = !!Module['_f1ce_practice_local_pose8'];
-            const fn = full ? Module['_f1ce_practice_local_pose8'] : Module['_f1ce_practice_local_pose'];
+            const fn = Module['_f1ce_practice_local_pose8'];
             if (!fn || !fn(local_buf)) return null;
-            const f = new Float32Array(HEAPU8.buffer, local_buf, full ? 8 : 6);
+            const f = new Float32Array(HEAPU8.buffer, local_buf, 8);
             return { active: 1, x: f[0], y: f[1], z: f[2], yaw: f[3], speed: f[4], lap: f[5] | 0,
-                     pitch: full ? f[6] : 0, roll: full ? f[7] : 0 };
+                     pitch: f[6], roll: f[7] };
         },
         pushSnapshot(id, senderT, recvMs, x, y, z, yaw, pitch, roll, speed, lap, seq) {
             const fn = Module['_f1ce_practice_push_snapshot'];
@@ -579,10 +588,6 @@ EM_JS(void, web_gl_present, (), {
     }
 });
 
-EM_JS(void, web_open_lobby, (), {
-    if (typeof window !== 'undefined' && typeof window.fceOpenLobby === 'function') window.fceOpenLobby();
-});
-
 static std::mutex g_rooms_mtx;
 static std::string g_rooms_str;
 static std::atomic<u32> g_rooms_gen{0};
@@ -594,6 +599,20 @@ extern "C" EMSCRIPTEN_KEEPALIVE void f1ce_publish_rooms_raw(const char* s) {
     }
     g_rooms_gen.fetch_add(1, std::memory_order_release);
 }
+// The page's online-name state for the Main Menu dash (hle_frontend.cpp F1CE_UI_SYNC): key=value lines, see index.html.
+static std::mutex g_ui_mtx;
+static std::string g_ui_str;
+static std::atomic<u32> g_ui_gen{0};
+extern "C" EMSCRIPTEN_KEEPALIVE void f1ce_publish_ui_raw(const char* s) {
+    {
+        std::lock_guard lk(g_ui_mtx);
+        g_ui_str = s ? s : "";
+    }
+    g_ui_gen.fetch_add(1, std::memory_order_release);
+}
+extern std::atomic<bool> g_boot_visible;   // hle_frontend.cpp
+// the page lifted its curtain (index.html hideCurtain): closes the boot turbo (hle_gcm.cpp vblank_thread)
+extern "C" EMSCRIPTEN_KEEPALIVE void f1ce_boot_visible() { g_boot_visible.store(true, std::memory_order_relaxed); }
 extern "C" EMSCRIPTEN_KEEPALIVE void f1ce_confirm_practice_launch(int cal) {
     g_practice_launch_cal.store(cal, std::memory_order_release);
 }
@@ -621,6 +640,8 @@ EM_JS(void, web_rooms_stream_start, (), {
     const publish = (data) => {
         if (!data || typeof data !== "object") return;
         const lines = ["READY"];
+        // P|<players>: open /rooms/stream sockets = drivers in the game right now (deploy/worker.mjs presence)
+        if (typeof data.players === "number") lines.push("P|" + (data.players | 0));
         const list = data.active ? [data.active] : [];
         for (const r of list) {
             const rawId = cleanId(r.id || "lobby");
@@ -628,14 +649,15 @@ EM_JS(void, web_rooms_stream_start, (), {
             if (n <= 0) continue;
             const pend = r.pending ? "1" : "0";
             const phase = clean(r.phase || (r.inRace ? "racing" : "lobby"));
+            const host = clean(r.host).slice(0, 15);
             const isPrac = r.kind === "prac" || rawId.startsWith("fp:");
             if (isPrac) {
                 const tr = clean(r.track || (rawId.startsWith("fp:") ? rawId.slice(3) : rawId) || "bahrain");
-                lines.push("prac|" + tr + "|" + n + "|" + ((r.max | 0) || 16) + "|" + tr + "|" + pend + "|" + phase);
+                lines.push("prac|" + tr + "|" + n + "|" + ((r.max | 0) || 16) + "|" + tr + "|" + pend + "|" + phase + "|" + host);
             } else {
                 const tr = clean(r.track || ((rawId.startsWith("gp-") && rawId !== "gp-lobby") ? rawId.slice(3) : "bahrain"));
                 const roomId = clean(rawId.startsWith("gp-") || rawId === "lobby" ? rawId : ("gp-" + tr));
-                lines.push("gp|" + tr + "|" + n + "|" + ((r.max | 0) || 11) + "|" + roomId + "|" + pend + "|" + phase);
+                lines.push("gp|" + tr + "|" + n + "|" + ((r.max | 0) || 11) + "|" + roomId + "|" + pend + "|" + phase + "|" + host);
             }
             break; // Single-active-lobby hierarchy: at most 1 live lobby is joinable at a time
         }
@@ -790,19 +812,26 @@ bool spawn_sibling(const char* stem, const std::string&, const std::vector<std::
 }
 
 void tt_probe_sample(u64 now);   // tt_probe.cpp: F1CE_TT_LOG readout
+bool frontend_turbo_fast();      // hle_frontend.cpp: the boot turbo's fast phase
+
+// the page side of host::init, on the main browser thread in one hand-off (6 synchronous ones cost a main-thread
+// round trip each while the page is busy starting the runtime)
+static void web_init_page() {
+    // the listeners live on the page, writing straight into g_keys / g_kb_ring / g_raw_pad
+    web_listen_keys(g_keys, &g_kb_ring);
+    web_listen_pads(&g_raw_pad, &g_rumble);
+    web_audio_start(&g_audio);
+    web_init_practice(practice_ghost::local_pose_buffer(), practice_ghost::ghost_input_buffer());
+    web_rooms_stream_start();
+    web_engine_build(f1ce_build_stamp);
+}
 
 namespace host {
 void init() {
-    // the listeners live on the page (main browser thread), writing straight into g_keys / g_kb_ring / g_raw_pad
-    emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_VII, (void*)web_listen_keys, (void*)g_keys, (void*)&g_kb_ring);
-    emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_VII, (void*)web_listen_pads, (void*)&g_raw_pad, (void*)&g_rumble);
     if (const char* e = getenv("F1CE_SHOW_FPS"); e && *e == '1') overlay::toggle_fps();
-    emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_VI, (void*)web_audio_start, (void*)&g_audio);
-    emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_VII, (void*)web_init_practice,
-                                               (void*)practice_ghost::local_pose_buffer(),
-                                               (void*)practice_ghost::ghost_input_buffer());
-    emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_V, (void*)web_rooms_stream_start);
-    emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_VI, (void*)web_engine_build, (void*)f1ce_build_stamp);
+    const double t0 = emscripten_get_now();
+    emscripten_sync_run_in_main_runtime_thread(EM_FUNC_SIG_V, (void*)web_init_page);
+    printf("[perf] host init: page hand-off %.1f ms\n", emscripten_get_now() - t0);
     LOG_I("host: browser backend (keyboard + USB cellKb + Gamepad API, WebGL2 via ImageBitmap, Web Audio worklet)");
 }
 bool kb_connected() { return true; }
@@ -829,10 +858,6 @@ void kb_set_typing(bool on) {
     LOG_I("host: keyboard typing mode %s", on ? "ON (OSK active)" : "OFF");
 }
 bool kb_typing() { return g_kb_ring.typing.load(std::memory_order_acquire) != 0; }
-void open_lobby() {
-    for (int i = 0; i < K_COUNT; ++i) g_keys[i].store(0, std::memory_order_relaxed);
-    emscripten_async_run_in_main_runtime_thread(EM_FUNC_SIG_V, web_open_lobby);
-}
 void online_warm() {
     emscripten_async_run_in_main_runtime_thread(EM_FUNC_SIG_V, (void*)web_online_warm);
 }
@@ -848,6 +873,11 @@ std::string rooms_data() {
     return g_rooms_str;
 }
 u32 rooms_gen() { return g_rooms_gen.load(std::memory_order_acquire); }
+std::string ui_data() {
+    std::lock_guard lk(g_ui_mtx);
+    return g_ui_str;
+}
+u32 ui_gen() { return g_ui_gen.load(std::memory_order_acquire); }
 int take_practice_launch_cal() { return g_practice_launch_cal.exchange(0, std::memory_order_acq_rel); }
 void practice_stop() { emscripten_async_run_in_main_runtime_thread(EM_FUNC_SIG_V, (void*)web_practice_stop); }
 void native_launch(const std::string& spec) {
@@ -1088,7 +1118,6 @@ bool audio_push(const float* stereo, u32 frames) {
     return true;
 }
 int audio_queued_ms() { return (int)((g_audio.wr.load(std::memory_order_relaxed) - g_audio.rd.load(std::memory_order_relaxed)) / 48); }
-MouseState mouse_state() { return {}; }
 void present(u32, u32, u32, u32) {}
 // the drawable follows the internal resolution (F1CE_SCALE=1920x1080 or 1.5: the game's 720p targets rendered at
 // 1080p; 576p/480p keep their smaller 16:9 backing buffer instead of wasting a 1280x720 OffscreenCanvas on mobile)
@@ -1115,7 +1144,6 @@ bool gl_begin() {
     LOG_W("WebGL2 context %d current on the RSX thread, %dx%d", (int)g_ctx, drawable_w(), drawable_h());
     return true;
 }
-void* gl_proc(const char*) { return nullptr; }
 bool gl_context_lost() {
     return g_ctx > 0 && emscripten_is_webgl_context_lost(g_ctx);
 }
@@ -1125,6 +1153,11 @@ void gl_swap() {
     static u32 n = 0;
     static double t0 = emscripten_get_now(), busy = 0;
     const double a = emscripten_get_now();
+    // boot turbo's fast phase (6x vblanks, hle_frontend.cpp): at most 30 hand-offs per second; the frame not handed
+    // off is drawn over by the next (every flip draws the whole picture)
+    static double last = 0;
+    if (frontend_turbo_fast() && a - last < 33.0) return;
+    last = a;
     web_gl_present();
     busy += emscripten_get_now() - a;
     n++;
@@ -1133,14 +1166,7 @@ void gl_swap() {
         n = 0; busy = 0; t0 = a;
     }
 }
-void* gl_create_shared_context(bool) { return nullptr; }   // WebGL: no share groups
-bool gl_make_current(void*) { return false; }
 void gl_drawable_size(int* w, int* h) { *w = drawable_w(); *h = drawable_h(); }
-void* vk_begin() { return nullptr; }
-const char* const* vk_instance_extensions(u32* count) { *count = 0; return nullptr; }
-void* vk_create_surface(void*) { return nullptr; }
-bool dump_frame_due() { return false; }
-void dump_frame(const u32*, u32, u32) {}
 }  // namespace host
 
 // Broadcast OSD drawn by rsx_gl.cpp overlay_pass: FPS pill, on-track MFD (pit tyre card, TC/ABS toast), steward banner

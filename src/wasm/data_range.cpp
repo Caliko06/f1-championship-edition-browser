@@ -178,6 +178,8 @@ const index = () => (indexP = indexP || (async () => {
     if (h.kind !== 'file') continue;
     await withFileLock(name, async () => {
       try {
+        const c = shCache.get(name);
+        if (c) { const n = c.h.getSize(); idx.set(name, { size: n, t: Date.now() }); scanned += n; return; }
         const f = await h.getFile();
         idx.set(name, { size: f.size, t: f.lastModified });
         scanned += f.size;
@@ -196,6 +198,44 @@ const index = () => (indexP = indexP || (async () => {
   idxMap = idx;
   return idx;
 })().catch((e) => { indexP = null; throw e; }));
+// Open SyncAccessHandles per chunk: a guest run through a 4 MiB grid chunk is many opfsReadAt calls, each of which
+// paid getFileHandle + createSyncAccessHandle + close. A handle is exclusive per origin (another tab's open of the same
+// chunk fails and that tab fetches it instead), so the cache stays small and short-lived: 32 handles, closed after
+// 3 s unused, and closed before a write replaces or an eviction removes the file. Callers hold withFileLock(name).
+const shCache = new Map();   // name -> { h, t } in use order
+const SH_MAX = 32, SH_IDLE_MS = 3000;
+let shTimer = 0;
+const shClose = (name) => {
+  const c = shCache.get(name);
+  if (!c) return;
+  shCache.delete(name);
+  try { c.h.close(); } catch (e) { console.warn('FCE opfs close ' + name + ': ' + e); }
+};
+const shSweep = () => {
+  const old = performance.now() - SH_IDLE_MS;
+  for (const [name, c] of shCache) if (c.t < old && !fileLocks.has(name)) shClose(name);
+  if (!shCache.size) { clearInterval(shTimer); shTimer = 0; }
+};
+const shKeep = (name, h) => {
+  shCache.set(name, { h, t: performance.now() });
+  for (const n of shCache.keys()) {
+    if (shCache.size <= SH_MAX) break;
+    if (n !== name && !fileLocks.has(n)) shClose(n);
+  }
+  if (!shTimer) shTimer = setInterval(shSweep, 1000);
+};
+async function shOpen(name) {
+  const c = shCache.get(name);
+  if (c) { shCache.delete(name); c.t = performance.now(); shCache.set(name, c); return c.h; }
+  let fh;
+  try { fh = await (await dir()).getFileHandle(name); }
+  catch (e) { if (e.name !== 'NotFoundError') console.warn('FCE opfs open ' + name + ': ' + e); return null; }
+  let h;
+  try { h = await fh.createSyncAccessHandle(); }
+  catch (e) { console.warn('FCE opfs lock ' + name + ': ' + e); return null; }
+  shKeep(name, h);
+  return h;
+}
 const fileLocks = new Map();
 async function withFileLock(name, fn) {
   const prev = fileLocks.get(name) || Promise.resolve();
@@ -210,8 +250,14 @@ async function evict(idx, need) {
   for (const [name, e] of [...idx.entries()].sort((a, b) => a[1].t - b[1].t)) {
     if (total + need <= budget) break;
     if (activeReads.has(name) || inFlightWrites.has(name) || fileLocks.has(name)) continue;
-    try { await d.removeEntry(name); idx.delete(name); total -= e.size; }
-    catch (err) { console.warn('FCE opfs evict ' + name + ': ' + err); }
+    await withFileLock(name, async () => {
+      if (activeReads.has(name) || inFlightWrites.has(name) || !idx.has(name)) return;
+      shClose(name);
+      idx.delete(name);
+      total -= e.size;
+      try { await d.removeEntry(name); }
+      catch (err) { console.warn('FCE opfs evict ' + name + ': ' + err); }
+    });
   }
 }
 async function opfsRead(name, length) {
@@ -234,10 +280,8 @@ async function opfsRead(name, length) {
     if (idxMap && !idxMap.has(name)) return null;
     activeReads.add(name);
     try {
-      let fh;
-      try { fh = await (await dir()).getFileHandle(name); }
-      catch (e) { if (e.name !== 'NotFoundError') console.warn('FCE opfs open ' + name + ': ' + e); return null; }
-      const h = await fh.createSyncAccessHandle();
+      const h = await shOpen(name);
+      if (!h) return null;
       try {
         if (h.getSize() !== length) return null;
         const bytes = new Uint8Array(length);
@@ -245,7 +289,7 @@ async function opfsRead(name, length) {
         const e = idxMap?.get(name);
         if (e) e.t = Date.now();
         return bytes;
-      } finally { h.close(); }
+      } catch (e) { shClose(name); throw e; }
     } finally { activeReads.delete(name); }
   });
 }
@@ -255,10 +299,8 @@ async function opfsReadAt(name, off, length) {
     if (idxMap && !idxMap.has(name)) return null;
     activeReads.add(name);
     try {
-      let fh;
-      try { fh = await (await dir()).getFileHandle(name); }
-      catch (e) { if (e.name !== 'NotFoundError') console.warn('FCE opfs open ' + name + ': ' + e); return null; }
-      const h = await fh.createSyncAccessHandle();
+      const h = await shOpen(name);
+      if (!h) return null;
       try {
         if (h.getSize() < off + length) return null;
         const bytes = new Uint8Array(length);
@@ -266,7 +308,7 @@ async function opfsReadAt(name, off, length) {
         const e = idxMap?.get(name);
         if (e) e.t = Date.now();
         return bytes;
-      } finally { h.close(); }
+      } catch (e) { shClose(name); throw e; }
     } finally { activeReads.delete(name); }
   });
 }
@@ -334,9 +376,11 @@ const opfsWrite = (name, bytes) => {
     await withFileLock(name, async () => {
       if (activeReads.has(name) || total + need > budget) return;
       const d = await dir();
+      shClose(name);
       try {
         const h = await (await d.getFileHandle(name, { create: true })).createSyncAccessHandle();
-        try { h.truncate(0); h.write(bytes, { at: 0 }); h.flush(); } finally { h.close(); }
+        try { h.truncate(0); h.write(bytes, { at: 0 }); h.flush(); } catch (e) { h.close(); throw e; }
+        shKeep(name, h);   // the next read of this chunk reuses it
         if (old) total -= old.size;
         idx.set(name, { size: bytes.length, t: Date.now() });
         total += bytes.length;
@@ -496,7 +540,10 @@ function brcChunk(url, size, i, isBg, silent = false, sig = null) {
     live.got = bytes ? length : 0;
     brcWake(live);
     return bytes;
-  }).finally(() => { inFlight.delete(name); brcLive.delete(name); });
+  }).finally(() => {
+    if (inFlight.get(name) === p) inFlight.delete(name);
+    if (brcLive.get(name) === live) brcLive.delete(name);
+  });
   live.done = p;   // the warm queue waits on the whole chunk (pumpWarm); guest reads use the live prefix
   brcLive.set(name, live);
   inFlight.set(name, p);
@@ -532,7 +579,7 @@ function fetchDedup(name, url, size, first, length, isBg, silent = false, sig = 
       }
       return bytes;
     } finally {
-      inFlight.delete(name);
+      if (inFlight.get(name) === p) inFlight.delete(name);
       if (opId) endOp(opId);
     }
   })();
@@ -595,6 +642,8 @@ function preemptWarm(key, first, length) {
     if (w.joined || (w.key === key && w.s < first + length && first < w.e)) continue;
     if (w.live && w.live.waiters.length > 0) continue;
     warmLive.delete(w);
+    if (w.live && brcLive.get(w.name) === w.live) brcLive.delete(w.name);
+    if (inFlight.get(w.name) === (w.live ? w.live.done : w.promise)) inFlight.delete(w.name);
     w.ctrl.abort(new DOMException('preempted by a guest read', 'AbortError'));
     if (w.track === warmTrack) back.push(w.item);
   }
@@ -611,7 +660,7 @@ function pumpWarm() {
     const track = warmTrack;
     const ctrl = new AbortController(), useBrc = brc.has(it.url);
     const [ws, wn] = useBrc ? gridSpan(gridIndex(it.first), it.size) : [it.first, it.length];
-    const entry = { ctrl, item: it, url: it.url, key, s: ws, e: ws + wn, name: chunkName(it.url, it.size, ws, wn), track, joined: false, live: null };
+    const entry = { ctrl, item: it, url: it.url, key, s: ws, e: ws + wn, name: chunkName(it.url, it.size, ws, wn), track, joined: false, live: null, promise: null };
     warmLive.add(entry);
     let job;
     if (useBrc) {
@@ -621,7 +670,10 @@ function pumpWarm() {
         brc.delete(it.url);
         return fetchDedup(name, it.url, it.size, it.first, it.length, false, true, ctrl.signal);
       });
-    } else job = fetchDedup(name, it.url, it.size, it.first, it.length, false, true, ctrl.signal);
+    } else {
+      job = fetchDedup(name, it.url, it.size, it.first, it.length, false, true, ctrl.signal);
+      entry.promise = job;
+    }
     job
       .then((b) => { if (b) warmGot += it.length; })
       .catch((e) => { if (!ctrl.signal.aborted) console.warn('FCE warm ' + name + ': ' + e); })
@@ -785,7 +837,6 @@ alignas(8) int32_t io_words[2] = {0, 0};   // [0] mailbox (IoReq address), [1] w
 std::once_flag io_once;
 std::atomic<bool> io_up{false};
 std::mutex io_submit_mutex;
-std::atomic<uint64_t> opfs_hits{0};
 
 const char* intern_url(const std::string& url) {
     static std::mutex m;
@@ -830,7 +881,6 @@ int io_read(const std::string& url, uint64_t size, uint64_t first, uint8_t* out,
         if (dead->load()) { io_up = false; return 0; }
         emscripten_futex_wait(state, 0, 1000);
     }
-    if (req.source == 1) opfs_hits.fetch_add(1, std::memory_order_relaxed);
     return req.source;
 }
 

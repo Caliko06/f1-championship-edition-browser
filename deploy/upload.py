@@ -18,7 +18,8 @@ DISC_CANDIDATES = (
     Path("game/PS3_GAME"),
 )
 DISC_PREFIX = "PS3_GAME"
-SHELL_SUFFIXES = {".html", ".js", ".mjs", ".wasm", ".json", ".css", ".png", ".svg", ".ico", ".br", ".bin"}
+SHELL_SUFFIXES = {".html", ".js", ".mjs", ".wasm", ".json", ".css", ".png", ".svg", ".ico", ".br", ".bin",
+                  ".jpg", ".webp", ".txt", ".xml", ".webmanifest"}  # + src/wasm/public (SEO, icons)
 MANIFEST = "data_manifest.json"
 REQUIRED_ENV = ("RCLONE_CONFIG_R2_ACCESS_KEY_ID", "RCLONE_CONFIG_R2_SECRET_ACCESS_KEY", "RCLONE_CONFIG_R2_ENDPOINT")
 
@@ -78,8 +79,11 @@ def disc_entries(manifest, disc, prefix):
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
         sys.exit("upload: manifest has no files")
+    alias = manifest.get("alias") or {}   # an unpacked archive goes up under its served name (tools/stage_unpacked_disc.py)
     entries, bad = [], []
     for raw, size in sorted(files.items()):
+        check_manifest_path(raw)
+        raw = alias.get(raw, raw)
         path = check_manifest_path(raw)
         if not isinstance(size, int) or size < 0:
             sys.exit(f"upload: manifest size for {raw!r} is not a byte count")
@@ -102,9 +106,11 @@ def grid_count(size):
 
 def brc_entries(manifest, site, prefix):
     entries, bad = [], []
-    for raw in manifest.get("brc", []):
-        check_manifest_path(raw)
-        n = grid_count(manifest["files"][raw])
+    alias = manifest.get("alias") or {}
+    for guest in manifest.get("brc", []):
+        check_manifest_path(guest)
+        n = grid_count(manifest["files"][guest])
+        raw = alias.get(guest, guest)
         for i in range(n):
             file = site / "brc" / prefix / f"{raw}.brc" / str(i)
             if file.is_file():
@@ -117,31 +123,38 @@ def brc_entries(manifest, site, prefix):
 
 
 def shell_entries(site):
-    entries, skipped = [], []
+    entries, page, skipped = [], [], []
     for file in sorted(site.iterdir()):
         if file.name in (MANIFEST, "brc"):
             continue
         if not file.is_file() or (file.is_symlink() and file.resolve().is_dir()) or file.suffix.lower() not in SHELL_SUFFIXES:
             skipped.append(file.name)
             continue
-        entries.append((file.name, file, file.stat().st_size))
+        item = (file.name, file, file.stat().st_size)
+        (page if file.name == "index.html" else entries).append(item)
     if skipped:
         print(f"upload: not publishing from the site dir: {', '.join(skipped)}")
-    if not any(key == "index.html" for key, _, _ in entries):
+    if not page:
         sys.exit(f"upload: {site}/index.html not found; build the web target first")
-    return entries
+    return entries, page
 
 
 def plan_all(args, manifest, manifest_path):
     plans = []
+    page = None
     if args.only in ("all", "shell"):
-        plans.append(Plan("shell", args.site, "", shell_entries(args.site), args.bucket))
+        shell, page = shell_entries(args.site)
+        if shell:
+            plans.append(Plan("shell", args.site, "", shell, args.bucket))
     if args.only in ("all", "disc"):
         plans.append(Plan("disc", args.disc, DISC_PREFIX, disc_entries(manifest, args.disc, DISC_PREFIX), args.bucket))
     if args.only in ("all", "disc", "manifest") and manifest.get("brc"):
         plans.append(Plan("brc", args.site / "brc", "", brc_entries(manifest, args.site, DISC_PREFIX), args.bucket))
     if args.only in ("all", "manifest"):
         plans.append(Plan("manifest", manifest_path.parent, "", [(MANIFEST, manifest_path, manifest_path.stat().st_size)], args.bucket))
+    # Upload index.html last so f1ce*.wasm(.br) and data_manifest.json are already live before browsers see ?v=<new>.
+    if page:
+        plans.append(Plan("page", args.site, "", page, args.bucket))
     return plans
 
 
@@ -188,7 +201,8 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
     args.site = args.site or default_build_path(DEFAULT_SITE)
-    args.disc = args.disc or default_disc_path()
+    site_disc = args.site / "PS3_GAME"
+    args.disc = args.disc or (site_disc.resolve() if (site_disc / "PARAM.SFO").is_file() else default_disc_path())
 
     manifest_path = args.manifest or args.site / MANIFEST
     for path, what in ((args.site, "site directory"), (args.disc, "disc directory"), (manifest_path, "manifest")):

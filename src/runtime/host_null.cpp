@@ -12,12 +12,13 @@ bool kb_pop(KbEvent&) { return false; }
 void kb_clear() {}
 void kb_set_typing(bool) {}
 bool kb_typing() { return false; }
-void open_lobby() {}
 void rooms_refresh() {}
 void online_warm() {}
 void track_warm(const char*) {}
 std::string rooms_data() { return {}; }
 u32 rooms_gen() { return 0; }
+std::string ui_data() { return {}; }
+u32 ui_gen() { return 0; }
 int take_practice_launch_cal() { return 0; }
 void practice_stop() {}
 void native_launch(const std::string&) {}
@@ -37,19 +38,13 @@ bool quit_requested() { return false; }
 void request_quit() {}
 bool audio_push(const float*, u32) { return true; }
 int audio_queued_ms() { return -1; }
-MouseState mouse_state() { return {}; }
 void present(u32 ea, u32 pitch, u32 width, u32 height) {
     static u32 frames = 0;
     if (++frames % 60 == 1) LOG_I("present #%u: fb %08x %ux%u pitch %u", frames, ea, width, height, pitch);
 }
 bool gl_begin() { return false; }
-void* gl_proc(const char*) { return nullptr; }
 void gl_swap() {}
-void* gl_create_shared_context(bool) { return nullptr; }
-bool gl_make_current(void*) { return false; }
 void gl_drawable_size(int* w, int* h) { *w = *h = 0; }
-bool dump_frame_due() { return false; }
-void dump_frame(const u32*, u32, u32) {}
 }  // namespace host
 
 // no window: no system dialogs (the save data HLE then picks by itself)

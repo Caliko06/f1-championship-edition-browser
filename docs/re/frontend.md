@@ -21,7 +21,7 @@ path (`d:/F106_StuartLovegrove/F1/F1Data_Frontend/Frontend/Scripts/...`) and the
 | Profile Manager (`LoadProfile\|SaveProfile\|CreateProfile\|DeleteProfile`) | `Profiles/ProfileManagerMenu.lua` | 0x1C95248 |
 | Player Details | `Profiles/PlayerDetailsMenu.lua`, `Profiles/playerdetails.lua`, `Profiles/CreateName.lua` | 0x1C91C14, 0x1C8D620, 0x1C89AF0 |
 
-Offsets are the chunk start (`\x1bLuaQ` header) in `offline.wad`, read with `src/tools/luadis.py`. **V**
+Offsets are the chunk start (`\x1bLuaQ` header) in `offline.wad`, read with `tools/luadis.py`. **V**
 
 ## What each screen reads
 

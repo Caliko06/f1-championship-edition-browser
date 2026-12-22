@@ -1317,7 +1317,8 @@ u32 geom_hle_run(u32 num, u32 wid, u32 queue, bool (*yield)(u32 wid)) {
     bool holding = false;   // the last job's halfword is released by the next grab (or by leave when there is none)
     for (;;) {
         u32 j[3];
-        const u64 g0 = time_usec();
+        static const bool timed = timing_stats();
+        const u64 g0 = timed ? time_usec() : 0;
         if (!p->grab(queue, j, holding)) {
             if (holding) { p->leave(queue); holding = false; }
             const u32 old = p->ready(wid, 0);
@@ -1330,11 +1331,15 @@ u32 geom_hle_run(u32 num, u32 wid, u32 queue, bool (*yield)(u32 wid)) {
                 const u32 kind = (u32)(entry64(queue + 32 + ld16(queue + 0x12) * 8) >> 32) & 0xFFFF;
                 if ((kind != 0 && kind != 3) || (r && r->pending.load(std::memory_order_acquire))) p->ready(wid, old, 0);
             }
-            g_grab_us.fetch_add(time_usec() - g0, std::memory_order_relaxed);
+            if (timed) g_grab_us.fetch_add(time_usec() - g0, std::memory_order_relaxed);
             if (!got) break;
         }
-        const u64 t0 = time_usec();
-        g_grab_us.fetch_add(t0 - g0, std::memory_order_relaxed);
+        // (the stall dump reports how long a job has run: without stats, a clock sample every 64 jobs is enough)
+        static thread_local u64 coarse = 0;
+        static thread_local u32 sampled = 0;
+        if (timed || !(sampled++ & 63)) coarse = time_usec();
+        const u64 t0 = coarse;
+        if (timed) g_grab_us.fetch_add(t0 - g0, std::memory_order_relaxed);
         Current& cur = g_cur[num & 7];
         cur.spu.store(&p->t, std::memory_order_relaxed);
         cur.queue.store(queue, std::memory_order_relaxed);
@@ -1349,7 +1354,7 @@ u32 geom_hle_run(u32 num, u32 wid, u32 queue, bool (*yield)(u32 wid)) {
         } else {
             holding = true;
         }
-        const u64 dt = time_usec() - t0;
+        const u64 dt = timed ? time_usec() - t0 : 0;
         if (dt > 100000) {
             static std::atomic<int> logged{0};
             if (logged++ < 30) LOG_W("geom hle: job %u of queue %08x on spu%u took %.0f ms", j[2], queue, num, dt / 1e3);

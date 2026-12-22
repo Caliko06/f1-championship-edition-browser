@@ -3,13 +3,7 @@
 // Runs on the RSX front-end thread, which owns the GL context. RSX state is kept in a register file
 // indexed by method; trigger methods (clear, draw, program/constant uploads, flip) act on it.
 // Vertex and fragment programs (RSX microcode in guest memory) are translated to GLSL.
-#ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 #include "host.h"
 #include "kernel.h"
 #include "overlay.h"
@@ -17,7 +11,6 @@
 #include "rsx.h"
 #include "rsx_common.h"
 
-#ifdef __EMSCRIPTEN__
 #include <GLES3/gl3.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/html5_webgl.h>
@@ -29,10 +22,6 @@ extern "C" size_t __default_stacksize, __pthread_tsd_size;   // F1CE_HOST_GUARD:
 #endif
 
 #include "webgl2_shader.h"
-#else
-#include <SDL3/SDL_opengl.h>
-#include <SDL3/SDL_opengl_glext.h>
-#endif
 
 #include <algorithm>
 #include <map>
@@ -45,9 +34,10 @@ extern "C" size_t __default_stacksize, __pthread_tsd_size;   // F1CE_HOST_GUARD:
 #include <unordered_set>
 #include <vector>
 
-extern u64 g_rsx_idle_us;   // hle_gcm.cpp: time the FIFO reader waited for commands (profiling)
+extern std::atomic<bool> g_boot_visible;   // hle_frontend.cpp: the page lifted its curtain (prelink_step)
+extern const bool g_online_image;   // ONLINE.BIN (generated stub)
+extern std::atomic<u64> g_rsx_idle_us;   // hle_gcm.cpp: time the FIFO reader waited for commands (profiling)
 bool gfx_skip_program(u64 fh, bool blend);   // hle_gfxopts.cpp: draws left out (motion blur off: its plain copy pass)
-#ifdef __EMSCRIPTEN__
 namespace host {
 bool gl_context_lost();
 }
@@ -56,13 +46,12 @@ namespace wasm_data {
 void take_range_perf(uint64_t& count, uint64_t& bytes, double& total_ms, double& max_ms, double& lock_ms)
     __attribute__((weak));
 }
-#endif
 namespace rsx {
 namespace gl {
 void zpass_service();
+bool zpass_draw_noop();
 namespace {
 // ------------------------------------------------------------------ GL loader
-#ifdef __EMSCRIPTEN__
 struct WebPerf {
     unsigned flips = 0, textures = 0, programs = 0, draws = 0;
     double frame_max_ms = 0;
@@ -72,15 +61,13 @@ struct WebPerf {
 } g_web_perf;
 u32 g_tgt_class = 0;   // kind of the bound target (pipeline warm-up): 0 colour, 1 colour + depth, 2 multisampled colour + depth
 #define WEB_UP(kind, bytes) (++g_web_perf.up_##kind, g_web_perf.up_##kind##_b += (u64)(bytes))
-#else
-#define WEB_UP(kind, bytes) ((void)0)
-#endif
-#ifdef __EMSCRIPTEN__
 
 bool g_gl_profile = false;
+u64 g_fp_hashes_win = 0;
+struct TexHashWin { u64 bytes = 0; u32 n = 0, w = 0, h = 0, fmt = 0; };
+std::unordered_map<u64, TexHashWin> g_tex_hash_win, g_vtx_hash_win;   // F1CE_PROF only   // F1CE_PROF: fragment program hashes (fpmemo misses) over the report window
 struct GlCacheCalls {
     u64 vbo = 0, vao = 0, uniform = 0, texture = 0;
-    u64 texparam_noop_selects = 0, depth_mask_noops = 0, color_mask_noops = 0;
     u64 d_allregion = 0, d_samefirst = 0, d_vao_ok = 0, d_vao_hit = 0;   // premise counters (F1CE_PROF)
 } g_gl_cache_calls;
 
@@ -151,85 +138,6 @@ bool pass_batch_on() {
 constexpr GLenum COLOR_SURFACE_FORMAT = GL_RGBA8;
 constexpr GLenum ZPASS_QUERY_TARGET = GL_ANY_SAMPLES_PASSED;
 constexpr const char* fullscreen_shader_header = webgl2_shader_header;
-#else
-constexpr GLenum COLOR_SURFACE_FORMAT = GL_SRGB8_ALPHA8;
-constexpr GLenum ZPASS_QUERY_TARGET = GL_SAMPLES_PASSED;
-constexpr const char* fullscreen_shader_header = "#version 330 core\n";
-#define GL_FUNCS(X)                                                                                      \
-    X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers) X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer)        \
-    X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D)                                             \
-    X(PFNGLGENRENDERBUFFERSPROC, glGenRenderbuffers) X(PFNGLBINDRENDERBUFFERPROC, glBindRenderbuffer)    \
-    X(PFNGLRENDERBUFFERSTORAGEPROC, glRenderbufferStorage)                                               \
-    X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, glFramebufferRenderbuffer)                                       \
-    X(PFNGLBLITFRAMEBUFFERPROC, glBlitFramebuffer) X(PFNGLCREATESHADERPROC, glCreateShader)              \
-    X(PFNGLSHADERSOURCEPROC, glShaderSource) X(PFNGLCOMPILESHADERPROC, glCompileShader)                  \
-    X(PFNGLGETSHADERIVPROC, glGetShaderiv) X(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog)              \
-    X(PFNGLCREATEPROGRAMPROC, glCreateProgram) X(PFNGLATTACHSHADERPROC, glAttachShader)                  \
-    X(PFNGLLINKPROGRAMPROC, glLinkProgram) X(PFNGLGETPROGRAMIVPROC, glGetProgramiv)                      \
-    X(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog) X(PFNGLUSEPROGRAMPROC, glUseProgram)              \
-    X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation) X(PFNGLUNIFORM4FVPROC, glUniform4fv)            \
-    X(PFNGLUNIFORM1IPROC, glUniform1i) X(PFNGLUNIFORM4FPROC, glUniform4f)                                \
-    X(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation) X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays)  \
-    X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray) X(PFNGLGENBUFFERSPROC, glGenBuffers)                  \
-    X(PFNGLBINDBUFFERPROC, glBindBuffer) X(PFNGLBUFFERDATAPROC, glBufferData)                            \
-    X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer)                                               \
-    X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray)                                       \
-    X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, glDisableVertexAttribArray)                                     \
-    X(PFNGLVERTEXATTRIB4FPROC, glVertexAttrib4f) X(PFNGLACTIVETEXTUREPROC, glActiveTexture)              \
-    X(PFNGLCOMPRESSEDTEXIMAGE2DPROC, glCompressedTexImage2D)                                             \
-    X(PFNGLBLENDFUNCSEPARATEPROC, glBlendFuncSeparate)                                                   \
-    X(PFNGLBLENDEQUATIONSEPARATEPROC, glBlendEquationSeparate) X(PFNGLBLENDCOLORPROC, glBlendColor)      \
-    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, glCheckFramebufferStatus) X(PFNGLDRAWBUFFERSPROC, glDrawBuffers)          X(PFNGLPRIMITIVERESTARTINDEXPROC, glPrimitiveRestartIndex) X(PFNGLUNIFORM1FVPROC, glUniform1fv) X(PFNGLUNIFORM2FVPROC, glUniform2fv) X(PFNGLMAPBUFFERRANGEPROC, glMapBufferRange) X(PFNGLUNMAPBUFFERPROC, glUnmapBuffer) \
-    X(PFNGLBINDVERTEXBUFFERSPROC, glBindVertexBuffers) X(PFNGLVERTEXATTRIBFORMATPROC, glVertexAttribFormat) \
-    X(PFNGLVERTEXATTRIBBINDINGPROC, glVertexAttribBinding) X(PFNGLBUFFERSUBDATAPROC, glBufferSubData) X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers) \
-    X(PFNGLGENQUERIESPROC, glGenQueries) X(PFNGLBEGINQUERYPROC, glBeginQuery) X(PFNGLENDQUERYPROC, glEndQuery) \
-    X(PFNGLGETQUERYOBJECTUIVPROC, glGetQueryObjectuiv) \
-    X(PFNGLPROGRAMBINARYPROC, glProgramBinary) X(PFNGLGETPROGRAMBINARYPROC, glGetProgramBinary) \
-    X(PFNGLPROGRAMPARAMETERIPROC, glProgramParameteri) \
-    X(PFNGLDETACHSHADERPROC, glDetachShader) X(PFNGLDELETESHADERPROC, glDeleteShader) \
-    X(PFNGLDRAWELEMENTSBASEVERTEXPROC, glDrawElementsBaseVertex) X(PFNGLBUFFERSTORAGEPROC, glBufferStorage) \
-    X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, glRenderbufferStorageMultisample) X(PFNGLFENCESYNCPROC, glFenceSync) X(PFNGLCLIENTWAITSYNCPROC, glClientWaitSync) X(PFNGLDELETESYNCPROC, glDeleteSync) \
-    X(PFNGLTEXBUFFERPROC, glTexBuffer) X(PFNGLUNIFORM4IVPROC, glUniform4iv) X(PFNGLDISPATCHCOMPUTEPROC, glDispatchCompute) X(PFNGLBINDIMAGETEXTUREPROC, glBindImageTexture) X(PFNGLMEMORYBARRIERPROC, glMemoryBarrier) X(PFNGLGENERATEMIPMAPPROC, glGenerateMipmap) X(PFNGLDELETEPROGRAMPROC, glDeleteProgram) X(PFNGLCOPYBUFFERSUBDATAPROC, glCopyBufferSubData)
-
-// GL 1.0/1.1 entry points: opengl32 exports them on Windows; elsewhere nothing links libGL, so they come from the
-// loader like the rest
-#ifdef _WIN32
-#define GL_FUNCS_1X(X)
-#else
-#define GL_FUNCS_1X(X) \
-    X(decltype(&::glBindTexture), glBindTexture) X(decltype(&::glClear), glClear) \
-    X(decltype(&::glClearColor), glClearColor) X(decltype(&::glClearDepth), glClearDepth) \
-    X(decltype(&::glClearStencil), glClearStencil) X(decltype(&::glColorMask), glColorMask) \
-    X(decltype(&::glCullFace), glCullFace) X(decltype(&::glDeleteTextures), glDeleteTextures) \
-    X(decltype(&::glDepthFunc), glDepthFunc) X(decltype(&::glDepthMask), glDepthMask) \
-    X(decltype(&::glDisable), glDisable) X(decltype(&::glDrawArrays), glDrawArrays) \
-    X(decltype(&::glEnable), glEnable) X(decltype(&::glFinish), glFinish) X(decltype(&::glFrontFace), glFrontFace) \
-    X(decltype(&::glGenTextures), glGenTextures) X(decltype(&::glGetError), glGetError) \
-    X(decltype(&::glGetIntegerv), glGetIntegerv) X(decltype(&::glGetString), glGetString) \
-    X(decltype(&::glGetTexImage), glGetTexImage) X(decltype(&::glGetTexLevelParameteriv), glGetTexLevelParameteriv) \
-    X(decltype(&::glGetTexParameteriv), glGetTexParameteriv) X(decltype(&::glPixelStorei), glPixelStorei) \
-    X(decltype(&::glReadPixels), glReadPixels) X(decltype(&::glScissor), glScissor) \
-    X(decltype(&::glTexImage2D), glTexImage2D) X(decltype(&::glTexParameterf), glTexParameterf) \
-    X(decltype(&::glTexParameteri), glTexParameteri) X(decltype(&::glTexSubImage2D), glTexSubImage2D) \
-    X(decltype(&::glViewport), glViewport)
-#endif
-
-#define X(type, name) type name;
-GL_FUNCS(X)
-GL_FUNCS_1X(X)
-#undef X
-
-bool load_gl() {
-    bool ok = true;
-#define X(type, name)                                     \
-    name = (type)host::gl_proc(#name);                    \
-    if (!name) { LOG_E("GL: missing %s", #name); ok = false; }
-    GL_FUNCS(X)
-    GL_FUNCS_1X(X)
-#undef X
-    return ok;
-}
-#endif
 
 bool gl_ok = false;
 
@@ -239,7 +147,8 @@ bool gl_ok = false;
 struct Surface {
     u32 offset = 0, width = 0, height = 0, format = 0;
     GLuint tex = 0, fbo = 0;
-    GLuint attached_depth = 0;
+    GLuint attached_depth = 0, want_depth = 0;
+    u32 ms_depth_offset = 0;
     u64 last_use = 0;
     // the GPU's rendering never reaches guest memory here, so guest memory changing under a local-memory surface
     // means the CPU loaded something else there (an image where a video used to be rendered): sampled fingerprint
@@ -255,18 +164,22 @@ struct Surface {
     GLuint ms_fbo = 0, ms_color = 0, ms_depth = 0;
     u32 ms_w = 0, ms_h = 0;
     bool ms_active = false, ms_dirty = false;
+    bool color_none = false;   // fbo draws with no colour buffer (glDrawBuffers GL_NONE): see color_writes
+    // Uniform colour clear tracking: when true, every pixel of the active colour attachment equals clean_color,
+    // so repeated identical colour-only clears (e.g. 3x/frame zero-draw clears splitting the 4x MSAA main pass)
+    // can be elided before bind_target().
+    bool clean_clear = false, clean_ms = false;
+    u32 clean_color = 0;
     u32 main_ea = 0, pitch = 0;   // colour buffer in main memory: written back to guest memory (the CPU reads it)
     bool wb_dirty = false, wb_pending = false;   // drawn since the last readback / readback in flight in wb_pbo
     u32 wb_done = 0;
     GLuint wb_pbo = 0;
-#ifdef __EMSCRIPTEN__
     // WebGL: readbacks in flight, oldest first (wb_ring[wb_head]); wb_pending = wb_count != 0. Each slot keeps the
     // destination it was issued for, so a resize or remap never writes a picture to the wrong place.
     struct WbSlot { GLuint pbo = 0; GLsync fence = nullptr; u32 ea = 0, pitch = 0, w = 0, h = 0, bytes = 0; u64 frame = 0; bool b8 = false; };
     static constexpr u32 WB_SLOTS = 3;
     WbSlot wb_ring[WB_SLOTS];
     u32 wb_head = 0, wb_count = 0;
-#endif
 };
 constexpr u32 MAIN_SURFACE_KEY = 0x80000000;   // g_surfaces key bit for main-memory colour buffers
 struct DepthSurface {
@@ -284,12 +197,6 @@ u64 g_square_write_seq = 0;
 // composites its planes with ONE/ONE blending and came out washed out and magenta). Clears, blits and readbacks
 // move raw values: conversion off for them.
 void srgb_write([[maybe_unused]] bool on) {
-#ifndef __EMSCRIPTEN__
-    static int cur = -1;
-    if (cur == (int)on) return;
-    cur = on;
-    if (on) glEnable(0x8DB9 /*GL_FRAMEBUFFER_SRGB*/); else glDisable(0x8DB9);
-#endif
 }   // g_write_seq of the last colour write to a square target (cube faces are square)
 DepthSurface* g_cur_depth = nullptr;
 std::unordered_map<u32, Surface> g_surfaces;      // keyed by local-memory offset of colour buffer A
@@ -298,11 +205,9 @@ std::unordered_map<u32, DepthSurface> g_depths;   // keyed by local-memory offse
 
 // texture binding state, tracked so draws can skip redundant binds and wrap-mode changes
 u32 g_active_unit = 0;
-GLuint g_bound_tex[20] = {};
+GLuint g_bound_tex[21] = {};
 GLuint g_bound_cube[16] = {};
-#ifdef __EMSCRIPTEN__
 std::unordered_map<GLuint, std::pair<GLsizei, GLsizei>> g_texture_sizes;
-#endif
 struct TexParamSlot {
     u32 addr = 0;
     u64 filter = 0;
@@ -310,15 +215,14 @@ struct TexParamSlot {
     u32 seq = 1;
     bool wrap_set = false, filter_set = false;
 };
-std::vector<TexParamSlot> g_tex_params;
-inline TexParamSlot& tex_param_slot(GLuint t) {
-    if (t >= g_tex_params.size()) g_tex_params.resize((size_t)t + 64u);
-    return g_tex_params[t];
-}
-#ifdef __EMSCRIPTEN__
+// keyed by texture name, erased with the texture: a vector indexed by name grew with every GL object ever created
+// (emscripten never reuses names, one counter for buffers, VAOs, fences and textures), 32 bytes each, ~3.4 MB a minute
+// of racing; its doubling reallocations ended long sessions in OOM (live, 41-60 min in)
+std::unordered_map<GLuint, TexParamSlot> g_tex_params;
+inline TexParamSlot& tex_param_slot(GLuint t) { return g_tex_params[t]; }
 bool g_parallel_compile = false;
 GLuint g_cur_vbo = 0, g_cur_ibo = 0, g_cur_vao = 0;
-u32 g_vao_epoch = 1, g_tex_evict_epoch = 1;
+u32 g_tex_evict_epoch = 1;
 std::vector<float> g_vtx_scratch;
 inline void bind_vao(GLuint v) {
     if (g_cur_vao == v) return;
@@ -335,15 +239,14 @@ inline void bind_vbo(GLuint b) {
 inline void bind_ibo(GLuint b) {
     if (g_cur_ibo != b) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b); g_cur_ibo = b; }
 }
-std::vector<u8> g_vao_dead_mark;
+std::unordered_set<GLuint> g_vao_dead_mark;   // (a set: names never repeat, a name-indexed array only grew)
 u32 g_vao_dead_count = 0;
 std::vector<GLuint> g_dead_ibos_batch;
 inline void mark_vao_dead(GLuint b) {
-    if (b >= g_vao_dead_mark.size()) g_vao_dead_mark.resize((size_t)b + 1024, 0);
-    if (!g_vao_dead_mark[b]) { g_vao_dead_mark[b] = 1; g_vao_dead_count++; }
+    if (g_vao_dead_mark.insert(b).second) g_vao_dead_count++;
 }
 inline bool is_vao_dead(GLuint b) {
-    return b < g_vao_dead_mark.size() && g_vao_dead_mark[b] != 0;
+    return g_vao_dead_mark.count(b) != 0;
 }
 void idx_free_web(u32 off) {
     if (off != ~0u && off != 0) {
@@ -355,13 +258,12 @@ void idx_free_web(u32 off) {
 }
 struct WebVaoSlot {
     GLuint vao = 0, ibo = 0;
-    u32 epoch = 0, active = 0, enabled = 0, stamp = 0;
+    u32 active = 0, enabled = 0, stamp = 0;
     GLuint buf[16] = {};
     GLintptr off[16] = {};
 };
-WebVaoSlot g_web_vaos[8192];   // 4096 sets x 2 ways for static/region VBOs (streamed g_ring draws stay on g_vao)
+WebVaoSlot g_web_vaos[8192];   // 4096 sets x 2 ways for static/region VBOs (streamed g_vbo draws stay on g_vao)
 u32 g_web_vao_tick = 1;
-#endif
 u32 g_vp_dirty_lo = 468, g_vp_dirty_hi = 0;   // dirty slot range of vp_consts for O(1) UBO upload
 void active_unit(u32 u) {
     if (g_active_unit != u) { glActiveTexture(GL_TEXTURE0 + u); g_active_unit = u; }
@@ -370,28 +272,23 @@ void bind_tex2d(GLuint t) {
     if (g_bound_tex[g_active_unit] == t) return;
     glBindTexture(GL_TEXTURE_2D, t);
     g_bound_tex[g_active_unit] = t;
-#ifdef __EMSCRIPTEN__
     if (g_gl_profile) g_gl_cache_calls.texture++;
-#endif
 }
 // Keep level-zero dimensions for the WebGL texture dump path.
 void define_tex2d(GLint level, GLint format, GLsizei w, GLsizei h, GLenum pixels, GLenum type, const void* data) {
-#ifdef __EMSCRIPTEN__
     if (!level) g_texture_sizes.insert_or_assign(g_bound_tex[g_active_unit], std::pair{w, h});
-#endif
     glTexImage2D(GL_TEXTURE_2D, level, format, w, h, 0, pixels, type, data);
 }
 
 void delete_tex(GLuint* t) {
-#ifdef __EMSCRIPTEN__
     g_texture_sizes.erase(*t);
-#endif
     for (GLuint& b : g_bound_tex) if (b == *t) b = 0;
-    if (*t < g_tex_params.size()) g_tex_params[*t] = TexParamSlot{};
+    g_tex_params.erase(*t);
     glDeleteTextures(1, t);
 }
 
 std::map<u32, u32> g_frame_targets;   // debug (F1CE_FLIP_LOG): draws + clears per target in the current frame
+const char* flip_log_env() { static const char* v = getenv("F1CE_FLIP_LOG"); return v; }
 
 // GL state last set by bind_target / apply_state / draw, so unchanged state costs no driver calls; code that changes
 // it directly clears the matching flag
@@ -409,6 +306,13 @@ void write_back_pending(Surface* s, bool force = false);
 bool resolve_ms(Surface& s);
 
 Surface* get_surface(u32 offset, u32 w, u32 h, u32 fmt) {
+    // every draw asks for its target: the last one is kept (map nodes never move and are never erased)
+    static Surface* last = nullptr;
+    static u32 last_off = ~0u;
+    if (last && last_off == offset && last->tex && last->width == w && last->height == h) {
+        last->last_use = g_frame;
+        return last;
+    }
     Surface& s = g_surfaces[offset];
     if (s.tex && (s.width != w || s.height != h)) {
         auto size_key = [&](u32 sw, u32 sh) { return ((u64)offset << 32) | ((u64)sw << 16) | sh; };
@@ -421,9 +325,7 @@ Surface* get_surface(u32 offset, u32 w, u32 h, u32 fmt) {
         g_surf_epoch++;
     }
     if (!s.tex) {
-#ifdef __EMSCRIPTEN__
         flush_pass();
-#endif
         g_surf_epoch++;
         s.offset = offset; s.width = w; s.height = h; s.format = fmt;
         s.scale_x = (offset & MAIN_SURFACE_KEY) ? 1 : target_scale_x(w, h);
@@ -432,9 +334,6 @@ Surface* get_surface(u32 offset, u32 w, u32 h, u32 fmt) {
         bind_tex2d(s.tex);
         define_tex2d(0, COLOR_SURFACE_FORMAT, scaled(w, s.scale_x), scaled(h, s.scale_y), GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         // sampled raw: the TEXTURE_ADDRESS gamma bits decide the decode (in the shader)
-#ifndef __EMSCRIPTEN__
-        glTexParameteri(GL_TEXTURE_2D, 0x8A48 /*GL_TEXTURE_SRGB_DECODE_EXT*/, 0x8A4A /*GL_SKIP_DECODE_EXT*/);
-#endif
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         if (!s.fbo) glGenFramebuffers(1, &s.fbo);
@@ -446,10 +345,15 @@ Surface* get_surface(u32 offset, u32 w, u32 h, u32 fmt) {
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        s.clean_clear = true;
+        s.clean_ms = false;
+        s.clean_color = 0;
         g_state_valid = false;
         LOG_I("rsx: surface %08x %ux%u fmt %x", offset, w, h, fmt);
     }
     s.last_use = g_frame;
+    last = &s;
+    last_off = offset;
     return &s;
 }
 
@@ -475,9 +379,7 @@ bool msaa_off() {
 
 GLuint ensure_ms(Surface* s) {
     if (!s->ms_fbo || s->ms_w != s->width || s->ms_h != s->height) {
-#ifdef __EMSCRIPTEN__
         flush_pass();
-#endif
         if (!s->ms_fbo) {
             glGenFramebuffers(1, &s->ms_fbo);
             glGenRenderbuffers(1, &s->ms_color);
@@ -493,25 +395,62 @@ GLuint ensure_ms(Surface* s) {
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s->ms_color);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s->ms_depth);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) LOG_W("GL: incomplete MSAA FBO %08x", s->offset);
+        {   // the sample count the driver actually allocated (it may clamp the request)
+            GLint actual_samples = 0;
+            glGetIntegerv(0x80A9 /*GL_SAMPLES*/, &actual_samples);
+            LOG_W("rsx: surface %08x %ux%u physical %ux%u MSAA GL_SAMPLES=%d (req %d)", s->offset, s->width, s->height,
+                  (unsigned)scaled(s->width, s->scale_x), (unsigned)scaled(s->height, s->scale_y), (int)actual_samples, (int)msaa_samples());
+        }
         s->ms_w = s->width; s->ms_h = s->height;
         g_tgt_valid = false;
     }
     return s->ms_fbo;
 }
 
+// A target never written in colour (the sun shadow maps 03060000 / 03860000: depth with the colour mask at 0) draws
+// with no colour buffer: on tiled GPUs (Apple, through ANGLE's Metal backend) its unused colour attachment was loaded
+// and stored with every pass. The first colour write (draw or clear) gives it back for good. s->fbo is bound.
+void color_writes(Surface* s, bool colour) {
+    if (s->ms_active) return;   // ms_fbo is bound, not s->fbo; resolve_ms() calls color_back() on s->fbo
+    const bool none = !colour && !s->write_seq;
+    if (none == s->color_none) return;
+    flush_pass(5);   // (the draws batched so far keep the buffers they were made with)
+    const GLenum b = none ? GL_NONE : GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &b);
+    s->color_none = none;
+    static u32 logged = 0;
+    if (logged++ < 24) LOG_I("rsx: surface %08x %ux%u colour buffer %s", s->offset, s->width, s->height, none ? "off (depth only)" : "on");
+}
+// before a blit into s->fbo (bound as the draw framebuffer)
+void color_back(Surface& s) {
+    if (!s.color_none) return;
+    const GLenum b = GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &b);
+    s.color_none = false;
+}
+
+u64 g_pr_blits[4] = {};   // F1CE_PASS_REUSE=1: blits by origin (0 resolve_ms, 1 cube, 2 method_2d, 3 present)
 // resolves a multisampled surface into its texture (and its zeta texture); true if the framebuffer binding changed
 bool resolve_ms(Surface& s) {
     if (!s.ms_fbo || !s.ms_dirty) return false;
-#ifdef __EMSCRIPTEN__
     flush_pass(5);
-#endif
     srgb_write(false);
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, s.ms_fbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s.fbo);
+    if (s.want_depth != s.attached_depth) {
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, s.want_depth, 0);
+        s.attached_depth = s.want_depth;
+    }
+    color_back(s);
     GLint pw = (GLint)(scaled(s.width, s.scale_x)), ph = (GLint)(scaled(s.height, s.scale_y));
+    // Depth only: on ANGLE D3D11 (Windows) a multisampled blit with GL_STENCIL_BUFFER_BIT takes Blit11::resolveStencil +
+    // copyDepthStencilImpl, which map the whole depth surface to the CPU twice (two GPU<->CPU syncs per resolve, on every
+    // target switch). Without it the resolve stays on the GPU (resolveDepth + copyDepth). F1CE_RESOLVE_STENCIL=1 restores it.
+    static const bool stencil = getenv("F1CE_RESOLVE_STENCIL") != nullptr;
     glBlitFramebuffer(0, 0, pw, ph, 0, 0, pw, ph,
-                      GL_COLOR_BUFFER_BIT | (s.attached_depth ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : 0), GL_NEAREST);
+                      GL_COLOR_BUFFER_BIT | (s.attached_depth ? GL_DEPTH_BUFFER_BIT | (stencil ? GL_STENCIL_BUFFER_BIT : 0) : 0), GL_NEAREST);
+    g_pr_blits[0]++;
     s.ms_dirty = false;
     g_tgt_valid = false;
     return true;
@@ -521,7 +460,8 @@ bool resolve_for(GLuint tex) {
     bool changed = false;
     for (u32 off : g_ms_surfaces) {
         auto it = g_surfaces.find(off);
-        if (it != g_surfaces.end() && (it->second.tex == tex || it->second.attached_depth == tex)) changed |= resolve_ms(it->second);
+        if (it != g_surfaces.end() && (it->second.tex == tex || it->second.attached_depth == tex || it->second.want_depth == tex))
+            changed |= resolve_ms(it->second);
     }
     return changed;
 }
@@ -535,7 +475,11 @@ bool resolve_all_ms() {
 }
 
 DepthSurface* get_depth(u32 offset, u32 w, u32 h) {
-    DepthSurface& d = g_depths[offset];
+    static DepthSurface* last = nullptr;   // (as get_surface: the last zeta buffer, a map lookup per draw saved)
+    static u32 last_off = ~0u;
+    DepthSurface& d = (last && last_off == offset) ? *last : g_depths[offset];
+    last = &d;
+    last_off = offset;
     if (d.tex && (d.width < w || d.height < h || d.scale_x != target_scale_x(w, h) || d.scale_y != target_scale_y(w, h))) {
         delete_tex(&d.tex);
         d.tex = 0;
@@ -554,7 +498,6 @@ DepthSurface* get_depth(u32 offset, u32 w, u32 h) {
     return &d;
 }
 
-#ifdef __EMSCRIPTEN__
 void rgba_to_bgra(u32* pixels, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         const u32 v = pixels[i];
@@ -578,15 +521,10 @@ bool read_texture_bgra(GLuint texture, GLsizei w, GLsizei h, u32* dst) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, previous);
     return readable;
 }
-#endif
 
 void read_pixels_bgra(GLint x, GLint y, GLsizei w, GLsizei h, u32* dst) {
-#ifdef __EMSCRIPTEN__
     glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
     rgba_to_bgra(dst, size_t(w) * h);
-#else
-    glReadPixels(x, y, w, h, GL_BGRA, GL_UNSIGNED_BYTE, dst);
-#endif
 }
 
 // debug: writes surface `off` to frame_s<off><tag>_<frame>_WxH.argb (top row first, BGRA bytes)
@@ -627,7 +565,6 @@ void write_back_pixels(Surface* s, const u32* px, u32 ea, u32 pitch, u32 w, u32 
         LOG_I("rsx: lighting table %08x:%s", ea, t.c_str());
     }
 }
-#ifdef __EMSCRIPTEN__
 // WebGL: main-memory colour buffers are read into a ring of 3 pixel buffers, each fenced. getBufferSubData on a buffer
 // whose readPixels the GPU has not finished waits for it (24.4 ms per frame on the lighting tables, 74% of the frame's
 // WebGL time on an M5, 2026-12-06); polled here (getSyncParameter, never waits) and copied to guest memory once its
@@ -664,21 +601,6 @@ void write_back_pending(Surface* s, bool force) {
     s->wb_pending = s->wb_count != 0;
     s->wb_done++;
 }
-#else
-// Main-memory colour buffers are read back asynchronously: once per frame the pixels go into a pixel buffer
-// object, and the next frame copies them to guest memory (one frame of latency, no pipeline stall).
-void write_back_pending(Surface* s, bool) {
-    if (!s->wb_pending) return;
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, s->wb_pbo);
-    if (const u32* px = (const u32*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)s->width * s->height * 4, GL_MAP_READ_BIT)) {
-        write_back_pixels(s, px, s->main_ea, s->pitch, s->width, s->height, (s->format & 0x1F) == 9);
-        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    s->wb_pending = false;
-    s->wb_done++;
-}
-#endif
 u64 g_wb_drained_frame = ~0ull;
 void drain_pending_writebacks() {
     if (g_wb_drained_frame == g_frame) return;
@@ -688,7 +610,6 @@ void drain_pending_writebacks() {
 }
 void write_back_start(Surface* s) {
     if (!s->wb_dirty) return;
-#ifdef __EMSCRIPTEN__
     flush_pass();
     // 1-row lighting/exposure LUTs (32x1): reading at ~15 Hz (every 4 frames) is visually identical while keeping the
     // 3-slot fenced PBO ring far ahead of GPU completion so getBufferSubData runs on an empty command buffer.
@@ -717,24 +638,13 @@ void write_back_start(Surface* s) {
     sl.ea = s->main_ea; sl.pitch = s->pitch; sl.w = s->width; sl.h = s->height; sl.bytes = bytes;
     sl.frame = g_frame; sl.b8 = (s->format & 0x1F) == 9;
     s->wb_count++;
-#else
-    if (!s->wb_pbo) glGenBuffers(1, &s->wb_pbo);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, s->wb_pbo);
-    glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)s->width * s->height * 4, nullptr, GL_STREAM_READ);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
-    srgb_write(false);
-    glReadPixels(0, 0, (GLsizei)s->width, (GLsizei)s->height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, nullptr);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-#endif
     s->wb_dirty = false;
     s->wb_pending = true;
 }
 
 // binds the current colour surface A (+ zeta buffer) as render target; returns it (or null if unsupported)
 Surface* bind_target() {
-#ifdef __EMSCRIPTEN__
     drain_pending_writebacks();
-#endif
     u32 fmt = reg(0x0208);
     u32 w = reg(0x0200) >> 16, h = reg(0x0204) >> 16;
     if (!w || !h) return nullptr;
@@ -742,7 +652,8 @@ Surface* bind_target() {
     bool main = reg(0x0194) == CTX_MAIN;
     if (!main && reg(0x0194) != CTX_LOCAL) return nullptr;
     Surface* s = get_surface(main ? (reg(0x0210) | MAIN_SURFACE_KEY) : reg(0x0210), w, h, fmt);
-    g_frame_targets[s->offset]++;
+    static const bool flip_log = flip_log_env() != nullptr;
+    if (flip_log) g_frame_targets[s->offset]++;   // (a std::map insert per draw otherwise)
     if (!main && (s->stale || s->sig_checked != g_frame)) {   // rendered: the surface is the current content again
         s->sig_bytes = std::max(1u, reg(0x020C) & 0xFFFF) * h;
         s->mem_sig = mem_mark_rendered(location_to_ea(reg(0x0210), false), s->sig_bytes);
@@ -777,27 +688,26 @@ Surface* bind_target() {
         g_cur_depth = get_depth(reg(0x0214), w, h);
         depth = g_cur_depth->tex;
     }
-    if (depth != s->attached_depth) {   // (also the resolve target of an antialiased surface)
-#ifdef __EMSCRIPTEN__
+    s->ms_active = !main && ((fmt >> 12) & 0xF) && !msaa_off();
+    s->want_depth = depth;
+    if (g_cur_depth) s->ms_depth_offset = g_cur_depth->offset;
+    // Multisampled targets draw into ms_fbo (which owns ms_depth); defer s->fbo depth attachment to resolve_ms()
+    // so switching depth on/off mid-frame does not bind s->fbo + call framebufferTexture2D twice per frame.
+    bool fbo_bound_here = false;
+    if (!s->ms_active && depth != s->attached_depth) {
         flush_pass();
-#endif
         glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
         g_tgt_valid = false;
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
         s->attached_depth = depth;
-#ifndef __EMSCRIPTEN__   // WebGL: a status query waits for the GPU process (69% of the render thread in a race)
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) LOG_W("GL: incomplete FBO %08x", s->offset);
-#endif
+        fbo_bound_here = true;
     }
-    s->ms_active = !main && ((fmt >> 12) & 0xF) && !msaa_off();
     GLuint fb = s->ms_active ? ensure_ms(s) : s->fbo;
     const bool hud = hud_draw(s->offset, reg(0x0310) & 1, reg(0x0A74) & 1);
     if (g_tgt_valid && bound_fbo == fb && bound_w == w && bound_h == h && bound_sc0 == reg(0x08C0) && bound_sc1 == reg(0x08C4) && bound_hud == hud)
         return s;
-#ifdef __EMSCRIPTEN__
     flush_pass((!g_tgt_valid || bound_fbo != fb) ? 0u : ((bound_hud != hud || bound_w != w || bound_h != h) ? 8u : 9u));
-#endif
-    if (!g_tgt_valid || bound_fbo != fb) glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    if ((!g_tgt_valid || bound_fbo != fb) && !(fbo_bound_here && fb == s->fbo)) glBindFramebuffer(GL_FRAMEBUFFER, fb);
     float kx = s->scale_x, ky = s->scale_y, ox = 0, oy = 0;
     if (hud) {
         float vw, vh;
@@ -813,9 +723,7 @@ Surface* bind_target() {
     } else {
         glDisable(GL_SCISSOR_TEST);
     }
-#ifdef __EMSCRIPTEN__
     g_tgt_class = s->ms_active ? 2 : depth ? 1 : 0;
-#endif
     bound_fbo = fb; bound_w = w; bound_h = h; bound_sc0 = reg(0x08C0); bound_sc1 = reg(0x08C4); bound_hud = hud;
     g_tgt_valid = true;
     return s;
@@ -849,17 +757,16 @@ struct Program {
     std::shared_ptr<struct CompileJob> job;   // background link in progress (draws are skipped until done)
     GLint loc_c = -1, loc_fc = -1, loc_scale = -1, loc_offset = -1, loc_surface = -1, loc_alpha = -1, loc_fog = -1;
     GLint loc_tex[16];
-#ifdef __EMSCRIPTEN__
     GLint loc_lod_bias = -1;
     float u_lod_bias[16] = {};
     bool linking = false;          // link issued without waiting (KHR_parallel_shader_compile); draws skipped until done
     bool compact_vc = false;       // true when VP uses compact 26-slot VC UBO (binding 0)
     u64 polled_frame = ~0ull;      // frame of the last completion query (one per program per frame)
     double issued_ms = 0;          // when the link was issued (latency log)
-#endif
+    u32 scene = ~0u;               // the last scene it was drawn in (rsx_common.h TagRecord)
     GLint loc_flip = -1, loc_depth = -1, loc_tex_scale = -1, loc_remap = -1, loc_va = -1, loc_res_scale = -1, loc_ui_clamp = -1;
     float u_res[2] = {-1, -1}, u_ui = -1;
-    int u_va[64];   // last uploaded u_va (vertex pulling)
+    int u_va[16];   // last uploaded u_va (vertex pulling)
     // last uploaded uniform values (uploads are skipped when unchanged); NaN-filled so the first upload happens
     float u_scale[4], u_offset[4], u_surface[4], u_alpha[4], u_fog[4], u_flip[16], u_tex_scale[32], u_depth[16], u_remap[16];
     std::vector<float> u_fc;
@@ -871,9 +778,7 @@ template <size_t N> void uniform_cached(GLint loc, float (&cache)[N], const floa
     if (loc < 0 || (!g_no_state_cache && memcmp(cache, v, sizeof(cache)) == 0)) return;
     memcpy(cache, v, sizeof(cache));
     up(loc, count, v);
-#ifdef __EMSCRIPTEN__
     if (g_gl_profile) g_gl_cache_calls.uniform++;
-#endif
 }
 std::unordered_map<u64, Program> g_programs;
 std::unordered_map<u64, std::pair<GLuint, FPInfo>> g_fp_cache;   // fp hash -> shader (compiled on first link)
@@ -882,93 +787,12 @@ std::unordered_map<u64, VPEntry> g_vp_cache;
 
 u64 g_compile_us = 0, g_compiled = 0, g_cache_hits = 0, g_preload_hits = 0;
 
-#ifndef __EMSCRIPTEN__
-// Program preload: loading a cached binary when a program is first drawn costs ~10 ms (glProgramBinary), which made
-// the race stutter whenever a new effect appeared. The programs of earlier sessions (shader_cache/used.txt, keys in
-// order of first use) are loaded at start-up on a second shared context; get_program takes them from g_preloaded.
-std::mutex g_pre_m;
-std::unordered_map<u64, GLuint> g_preloaded;   // disk cache key -> linked program, ready for the render context
-std::set<u64> g_used_keys;                     // keys listed in used.txt (render thread only)
-std::vector<u64> g_used_order;                 // the same in the file's order
-
-// reads used.txt (at init, before the program database phase appends to it). Up to 0.4.1 the phase ran before this
-// and appended all its keys again at every start (430k lines for 2.6k keys after a few hundred runs): such a file is
-// written back without the repeats
-void load_used_keys() {
-    const std::string path = shader_cache_dir() + "/used.txt";
-    size_t lines = 0;
-    if (FILE* f = fopen_u8(path.c_str(), "r")) {
-        char line[64];
-        while (fgets(line, sizeof(line), f))
-            if (u64 k = strtoull(line, nullptr, 16)) {
-                lines++;
-                if (g_used_keys.insert(k).second) g_used_order.push_back(k);
-            }
-        fclose(f);
-    }
-    if (lines > g_used_order.size())
-        if (FILE* f = fopen_u8(path.c_str(), "w")) {
-            for (u64 k : g_used_order) fprintf(f, "%016llx\n", (unsigned long long)k);
-            fclose(f);
-            LOG_I("rsx: used.txt: %zu repeated keys removed (%zu left)", lines - g_used_order.size(), g_used_order.size());
-        }
-}
-
-void start_preload() {
-    static bool started = false;
-    if (started) return;
-    started = true;
-    const std::vector<u64> keys = g_used_order;
-    if (keys.empty() || getenv("F1CE_NO_PRELOAD")) return;
-    void* ctx = host::gl_create_shared_context();
-    if (!ctx) return;
-    std::thread([ctx, keys] {
-        host::gl_make_current(ctx);
-        u64 t0 = time_usec();
-        u32 n = 0;
-        std::vector<std::pair<u64, GLuint>> batch;
-        auto publish = [&] {   // the programs are complete before the render context may use them
-            glFinish();
-            std::lock_guard lk(g_pre_m);
-            for (auto& [k, prog] : batch) g_preloaded[k] = prog;
-            batch.clear();
-        };
-        for (u64 k : keys) {
-            char path[512];
-            snprintf(path, sizeof(path), "%s/%016llx.bin", shader_cache_dir().c_str(), (unsigned long long)k);
-            FILE* f = fopen_u8(path, "rb");
-            if (!f) continue;
-            u32 format = 0;
-            std::vector<u8> bin;
-            if (fread(&format, 4, 1, f) == 1) {
-                fseek(f, 0, SEEK_END);
-                long len = ftell(f) - 4;
-                fseek(f, 4, SEEK_SET);
-                if (len > 0) { bin.resize((size_t)len); if (fread(bin.data(), 1, bin.size(), f) != bin.size()) bin.clear(); }
-            }
-            fclose(f);
-            if (bin.empty()) continue;
-            GLuint prog = glCreateProgram();
-            glProgramBinary(prog, format, bin.data(), (GLsizei)bin.size());
-            GLint ok = 0;
-            glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-            if (!ok) { glDeleteProgram(prog); continue; }
-            batch.push_back({k, prog});
-            n++;
-            if (batch.size() >= 16) publish();
-        }
-        publish();
-        LOG_I("rsx: preloaded %u of %zu programs used before in %.0f ms", n, keys.size(), (time_usec() - t0) / 1e3);
-    }).detach();
-}
-#endif
 u64 g_start_us = 0;   // first flip
 
 // uniform locations and sampler units of a linked program
 void setup_program(Program& p) {
     glUseProgram(p.prog);
     g_cur_prog = p.prog;
-#ifdef __EMSCRIPTEN__
     GLuint vcd = glGetUniformBlockIndex(p.prog, "VC_D");
     if (vcd != GL_INVALID_INDEX) glUniformBlockBinding(p.prog, vcd, 0);
     GLuint vcp = glGetUniformBlockIndex(p.prog, "VC_P");
@@ -977,7 +801,6 @@ void setup_program(Program& p) {
     if (vcf != GL_INVALID_INDEX) glUniformBlockBinding(p.prog, vcf, 2);
     p.loc_lod_bias = glGetUniformLocation(p.prog, "u_lod_bias[0]");
     if (!g_vc_ubo)
-#endif
     p.loc_c = glGetUniformLocation(p.prog, "C");
     p.loc_fc = glGetUniformLocation(p.prog, "FC");
     p.loc_scale = glGetUniformLocation(p.prog, "u_vp_scale");
@@ -990,13 +813,13 @@ void setup_program(Program& p) {
     p.loc_tex_scale = glGetUniformLocation(p.prog, "u_tex_scale");
     p.loc_depth = glGetUniformLocation(p.prog, "u_tex_depth");
     p.loc_remap = glGetUniformLocation(p.prog, "u_remap");
-    p.loc_va = glGetUniformLocation(p.prog, "u_va");
+    if (g_vpull && p.compact_vc) {
+        p.loc_va = glGetUniformLocation(p.prog, "u_va[0]");
+        GLint l = glGetUniformLocation(p.prog, "u_vertices");
+        if (l >= 0) glUniform1i(l, 20);
+    }
     p.loc_res_scale = glGetUniformLocation(p.prog, "u_res_scale");
     p.loc_ui_clamp = glGetUniformLocation(p.prog, "u_ui_clamp");
-#ifndef __EMSCRIPTEN__
-    if (GLint l = glGetUniformLocation(p.prog, "u_va_ring"); l >= 0) glUniform1i(l, 20);   // vertex pulling buffers
-    if (GLint l = glGetUniformLocation(p.prog, "u_va_heap"); l >= 0) glUniform1i(l, 21);
-#endif
     for (int i = 0; i < 16; i++) {
         char n[8];
         snprintf(n, sizeof(n), "tex%d", i);
@@ -1011,239 +834,7 @@ void setup_program(Program& p) {
     }
 }
 
-#ifndef __EMSCRIPTEN__
-// background program linking on a second GL context that shares objects with the renderer's
-struct CompileJob {
-    GLuint prog = 0;
-    std::string vs, fs, path;
-    std::atomic<bool> done{false};
-    std::vector<u8> bin;   // linked program binary (empty: link failed)
-    GLenum format = 0;
-    std::string log;
-};
-// The compile thread links in a context of its own share group and hands over the program binary, which the
-// renderer loads with glProgramBinary (at most two per frame). Linking in a context that shared objects with the
-// renderer's made the AMD driver hold up every renderer GL call during each 50-100 ms link: 0.3 fps while a new
-// scene's programs compiled, and the PPU then overran the FIFO (crash entering the Driver garage).
-u64 g_bin_loads_frame = ~0ull;
-u32 g_bin_loads = 0;
-
-std::mutex g_cq_m;
-std::condition_variable g_cq_cv;
-std::deque<std::shared_ptr<CompileJob>> g_cq;
-int g_cq_active = 0;                   // jobs being compiled (under g_cq_m)
-u64 g_cq_burst_start = 0, g_cq_burst_n = 0;
-GLuint compile(GLenum type, const std::string& src);
-bool start_compile_thread() {
-    static int state = getenv("F1CE_SYNC_COMPILE") ? -1 : 0;   // F1CE_SYNC_COMPILE: link on the render thread
-    if (state) return state > 0;
-    // compile threads, each with a context of its own share group (F1CE_COMPILE_THREADS, default 1)
-    // (more threads do not help on the AMD driver: it serialises the links, each of 4 parallel ones took ~6x longer
-    // and the game slowed to ~15 fps while compiling)
-    int nthreads = getenv("F1CE_COMPILE_THREADS") ? std::clamp(atoi(getenv("F1CE_COMPILE_THREADS")), 1, 16) : 1;
-    std::vector<void*> ctxs;
-    for (int i = 0; i < nthreads; i++)
-        if (void* c = host::gl_create_shared_context(false)) ctxs.push_back(c);
-    state = ctxs.empty() ? -1 : 1;
-    if (ctxs.empty()) return false;
-    LOG_I("rsx: %zu shader compile threads", ctxs.size());
-    for (void* ctx : ctxs) std::thread([ctx] {
-        lower_thread_priority(10);
-        host::gl_make_current(ctx);
-        for (;;) {
-            std::shared_ptr<CompileJob> job;
-            {
-                std::unique_lock lk(g_cq_m);
-                g_cq_cv.wait(lk, [] { return !g_cq.empty(); });
-                job = g_cq.front();
-                g_cq.pop_front();
-                if (g_cq_active++ == 0 && !g_cq_burst_start) g_cq_burst_start = time_usec();
-            }
-            u64 t0 = time_usec();
-            GLuint prog = glCreateProgram();   // this context's own object
-            GLuint vs = compile(GL_VERTEX_SHADER, job->vs), fs = compile(GL_FRAGMENT_SHADER, job->fs);
-            glAttachShader(prog, vs);
-            glAttachShader(prog, fs);
-            glProgramParameteri(prog, 0x8257 /*GL_PROGRAM_BINARY_RETRIEVABLE_HINT*/, GL_TRUE);
-            glLinkProgram(prog);
-            GLint ok = 0;
-            glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-            if (ok) {
-                GLint len = 0;
-                glGetProgramiv(prog, 0x8741 /*GL_PROGRAM_BINARY_LENGTH*/, &len);
-                if (len > 0) {
-                    job->bin.resize((size_t)len);
-                    glGetProgramBinary(prog, len, nullptr, &job->format, job->bin.data());
-                    if (FILE* f = fopen_u8(job->path.c_str(), "wb")) { u32 fm = job->format; fwrite(&fm, 4, 1, f); fwrite(job->bin.data(), 1, job->bin.size(), f); fclose(f); }
-                }
-            } else {
-                char log[4096] = {};
-                glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
-                job->log = log;
-            }
-            glDetachShader(prog, vs);
-            glDetachShader(prog, fs);
-            glDeleteShader(vs);
-            glDeleteShader(fs);
-            glDeleteProgram(prog);
-            {
-                std::lock_guard lk(g_cq_m);   // (threads add up concurrently)
-                g_compile_us += time_usec() - t0;
-                // a burst of compiles: wall time from its first job to the empty queue
-                g_cq_burst_n++;
-                if (--g_cq_active == 0 && g_cq.empty()) {
-                    LOG_I("rsx: compile burst: %llu programs in %.0f ms", (unsigned long long)g_cq_burst_n, (time_usec() - g_cq_burst_start) / 1e3);
-                    g_cq_burst_start = 0; g_cq_burst_n = 0;
-                }
-            }
-            job->done = true;
-        }
-    }).detach();
-    return true;
-}
-
-// the GLSL of a program pair and its disk cache key (as get_program builds them)
-std::string program_renderer_id() {
-    static const std::string r = (const char*)glGetString(GL_RENDERER) + std::string("|") + (const char*)glGetString(GL_VERSION);
-    return r;
-}
-u64 program_src_key(const std::string& vs, const std::string& fs) {
-    u64 k = 1469598103934665603ull;
-    const std::string& rid = program_renderer_id();
-    for (const std::string* str : {&rid, &vs, &fs})
-        for (unsigned char ch : *str) { k ^= ch; k *= 1099511628211ull; }
-    return k;
-}
-
-void progress_bar(double frac, const char* what) {
-    GLint ww = 1280, wh = 720;
-    host::gl_drawable_size(&ww, &wh);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glDisable(GL_SCISSOR_TEST);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    srgb_write(false);
-    glViewport(0, 0, ww, wh);
-    glClearColor(0.05f, 0.05f, 0.06f, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glEnable(GL_SCISSOR_TEST);
-    GLint bw = ww * 6 / 10, bh = std::max(8, wh / 60), bx = (ww - bw) / 2, by = wh / 2 - bh / 2;
-    glScissor(bx - 2, by - 2, bw + 4, bh + 4);
-    glClearColor(0.35f, 0.35f, 0.38f, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glScissor(bx, by, std::max(1, (GLint)(bw * frac)), bh);
-    glClearColor(0.86f, 0.10f, 0.10f, 1);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glClearColor(0.80f, 0.80f, 0.82f, 1);
-    for (const TextRect& t : progress_label(frac, what, ww, wh, wh - by - bh)) {
-        glScissor(t.x, wh - t.y - t.h, t.w, t.h);
-        glClear(GL_COLOR_BUFFER_BIT);
-    }
-    glDisable(GL_SCISSOR_TEST);
-    host::gl_swap();
-    g_tgt_valid = g_state_valid = false;
-}
-
-// F1CE_GL_PRELOAD=1: every program of the database stays linked for the whole session (the way up to 0.4.1). The AMD
-// driver keeps ~1.2 MB of RAM per linked program, 1.3 GB for the 1088 programs of the database while a race uses ~200,
-// so by default the phase only makes sure each program has a binary in the cache (compiled and stored if not) and
-// get_program loads it when first drawn: ~1.7 ms each, the first race frame took 0.2 s longer (2026-11-17)
-bool keep_programs() {
-    static const bool k = getenv("F1CE_GL_PRELOAD") && getenv("F1CE_GL_PRELOAD")[0] != '0';
-    return k;
-}
-
-#endif
 u32 g_vp_gen = 1;   // bumped by every write to vp_words: the vertex program hash of the last draw stays valid until then
-#ifndef __EMSCRIPTEN__
-void precompile_programs() {
-    std::vector<ProgEntry> entries = load_program_db();
-    if (entries.empty()) return;
-    static const bool off = getenv("F1CE_NO_PRECOMPILE") != nullptr;   // debug: skip the phase (database still recorded)
-    if (off) return;
-    u64 t0 = time_usec(), last_bar = 0;
-    std::vector<u32> saved_vp(vp_words, vp_words + 512 * 4);
-    u32 loaded = 0, compiled = 0, failed = 0;
-    std::unordered_map<u64, std::string> vs_of;   // vertex programs are shared by many pairs: translated once
-    for (size_t i = 0; i < entries.size(); i++) {
-        const ProgEntry& e = entries[i];
-        if (time_usec() - last_bar > 50000) { progress_bar((double)i / entries.size(), "shaders"); last_bar = time_usec(); }
-        auto vit = vs_of.find(e.r.vh);
-        if (vit == vs_of.end()) {
-            memcpy(&vp_words[e.r.vp_start * 4], e.vp.data(), e.vp.size() * 4);
-            g_vp_gen++;
-            vit = vs_of.emplace(e.r.vh, translate_vp(e.r.vp_start).glsl).first;
-        }
-        g_fp_override = e.fp.data(); g_fp_override_ea = e.r.fp_ea; g_fp_override_size = e.r.fp_size;
-        g_fp_hash_cur = e.r.fh;
-        g_fp_stop_here = false;
-        std::string fs = translate_fp(e.r.fp_ea, e.r.shader_control, e.r.cube_mask).glsl;
-        g_fp_override = nullptr;
-        u64 key = program_src_key(vit->second, fs);
-        {
-            std::lock_guard lk(g_pre_m);
-            if (g_preloaded.count(key)) continue;
-        }
-        GLuint prog = glCreateProgram();
-        GLint ok = 0;
-        char path[512];
-        snprintf(path, sizeof(path), "%s/%016llx.bin", shader_cache_dir().c_str(), (unsigned long long)key);
-        if (!keep_programs())
-            if (FILE* bf = fopen_u8(path, "rb")) { fclose(bf); glDeleteProgram(prog); loaded++; continue; }   // (loaded when drawn)
-        if (FILE* bf = fopen_u8(path, "rb")) {   // binary cache
-            u32 format = 0;
-            std::vector<u8> bin;
-            if (fread(&format, 4, 1, bf) == 1) {
-                fseek(bf, 0, SEEK_END);
-                long n = ftell(bf) - 4;
-                fseek(bf, 4, SEEK_SET);
-                if (n > 0) { bin.resize((size_t)n); if (fread(bin.data(), 1, bin.size(), bf) != bin.size()) bin.clear(); }
-            }
-            fclose(bf);
-            if (!bin.empty()) {
-                glProgramBinary(prog, format, bin.data(), (GLsizei)bin.size());
-                glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-            }
-            if (ok) loaded++;
-        }
-        if (!ok) {   // not cached (new translator, new driver): compiled now, before the game runs
-            GLuint v = compile(GL_VERTEX_SHADER, vit->second), fr = compile(GL_FRAGMENT_SHADER, fs);
-            glAttachShader(prog, v);
-            glAttachShader(prog, fr);
-            glProgramParameteri(prog, 0x8257 /*GL_PROGRAM_BINARY_RETRIEVABLE_HINT*/, GL_TRUE);
-            glLinkProgram(prog);
-            glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-            if (ok) {
-                GLint len = 0;
-                glGetProgramiv(prog, 0x8741 /*GL_PROGRAM_BINARY_LENGTH*/, &len);
-                if (len > 0) {
-                    std::vector<u8> bin((size_t)len);
-                    GLenum format = 0;
-                    glGetProgramBinary(prog, len, nullptr, &format, bin.data());
-                    if (FILE* bf = fopen_u8(path, "wb")) { u32 fm = format; fwrite(&fm, 4, 1, bf); fwrite(bin.data(), 1, bin.size(), bf); fclose(bf); }
-                }
-                compiled++;
-            }
-            glDetachShader(prog, v);
-            glDetachShader(prog, fr);
-            glDeleteShader(v);
-            glDeleteShader(fr);
-        }
-        if (!ok || !keep_programs()) { glDeleteProgram(prog); failed += !ok; continue; }
-        std::lock_guard lk(g_pre_m);
-        g_preloaded[key] = prog;
-        if (!g_used_keys.count(key)) {
-            g_used_keys.insert(key);
-            if (FILE* uf = fopen_u8((shader_cache_dir() + "/used.txt").c_str(), "a")) { fprintf(uf, "%016llx\n", (unsigned long long)key); fclose(uf); }
-        }
-    }
-    memcpy(vp_words, saved_vp.data(), saved_vp.size() * 4);
-    progress_bar(1.0, "shaders");
-    LOG_I("rsx: program database: %zu programs ready in %.1f s (%u from the binary cache, %u compiled, %u failed)%s", entries.size(),
-          (time_usec() - t0) / 1e6, loaded, compiled, failed, keep_programs() ? ", all kept linked (F1CE_GL_PRELOAD)" : ", loaded when first drawn");
-}
-
-#endif
-#ifdef __EMSCRIPTEN__
 // a program whose link was issued by get_program: true once the browser finished it (then set up for drawing).
 // Critical passes (fullscreen post-process, exposure/luminance, lighting LUTs, UI) link synchronously so they never
 // drop a frame and leave blown-out/white buffers on screen.
@@ -1304,8 +895,20 @@ bool program_linked(Program& p, bool critical = false) {
 // database (PipeRecord) and drawn once into a 16x16 offscreen target of the same kind and the session's sample count
 // once the programs are prelinked, paced by a fence: the grid's first frame then made none (0.29 s / 0.38 s).
 std::unordered_set<u64> g_pipes_drawn;   // pipelines drawn or warmed this session
-std::vector<ProgEntry> g_prelink_todo;
-size_t g_prelink_next = 0;
+std::vector<ProgEntry> g_prelink_db;   // the database's programs (prelink_start)
+std::map<u32, std::vector<u32>> g_scene_entries;   // scene (rsx_common.h TagRecord) -> its programs in g_prelink_db
+std::deque<u32> g_prelink_q;   // programs to link, the current scene's first
+u32 g_prelink_scene = ~0u;
+bool g_prelink_drained = true;
+double g_prelink_scene_t0 = 0;
+std::unordered_map<u64, std::vector<u32>> g_pipes_of;   // program key -> its pipelines in g_db_pipes, not queued yet
+std::deque<u32> g_pipe_q;   // pipelines to warm: those of programs linked and set up
+void queue_pipes(u64 key) {
+    if (auto it = g_pipes_of.find(key); it != g_pipes_of.end()) {
+        for (u32 j : it->second) g_pipe_q.push_back(j);
+        g_pipes_of.erase(it);
+    }
+}
 struct PrelinkWait { u64 key, vh, fh; GLuint prog; u32 tex_used; bool compact_vc; };
 std::deque<PrelinkWait> g_prelink_wait;   // issued programs not polled done yet, in issue order
 std::unordered_map<u64, Program> g_prelinked;   // linked and set up, not drawn yet: moved into g_programs by get_program
@@ -1315,22 +918,72 @@ double g_prelink_ms = 0, g_prelink_t0 = 0;
 void prelink_start() {
     std::vector<ProgEntry> db = load_program_db();   // (starts the recording too)
     if (getenv("F1CE_NO_PRELINK")) return;
-    g_prelink_todo = std::move(db);
+    g_prelink_db = std::move(db);
+    // a database without scene records (written before 2026-12-18) links everything with the menus, as it did
+    const bool tagged = !g_db_tags.empty();
+    size_t untagged = 0;
+    for (u32 i = 0; i < g_prelink_db.size(); i++) {
+        const u64 key = g_prelink_db[i].r.vh * 31 + g_prelink_db[i].r.fh;
+        if (auto t = g_db_tags.find(key); t != g_db_tags.end()) for (u32 tag : t->second) g_scene_entries[tag].push_back(i);
+        else if (!tagged) g_scene_entries[0].push_back(i);
+        else untagged++;
+    }
+    // The menus link only what any session needs: their own programs plus those every track draws. A program of some
+    // tracks waits for its track's loading. The seed's menus scene held 128 programs, 106 of them track programs (63 of a
+    // given track's never drawn that session), while slow integrated GPUs spent 90-140 s at 2-8 fps in the menus
+    // linking them one by one. ONLINE.BIN keeps its whole menus scene (its race may tag 0).
+    if (tagged && !g_online_image && g_scene_entries.size() > 1) {
+        std::vector<u32> tracks_of(g_prelink_db.size(), 0);
+        for (auto& [tag, v] : g_scene_entries) if (tag) for (u32 i : v) tracks_of[i]++;
+        const u32 n_tracks = (u32)g_scene_entries.size() - (g_scene_entries.count(0) ? 1 : 0);
+        std::vector<u32>& menus = g_scene_entries[0];
+        const size_t before = menus.size();
+        std::vector<u32> keep;
+        std::vector<bool> in_menus(g_prelink_db.size(), false);
+        for (u32 i : menus) { in_menus[i] = true; if (tracks_of[i] == 0 || tracks_of[i] == n_tracks) keep.push_back(i); }
+        for (u32 i = 0; i < g_prelink_db.size(); i++) if (!in_menus[i] && tracks_of[i] == n_tracks) keep.push_back(i);
+        menus = std::move(keep);
+        LOG_W("rsx: prelink: menus scene %zu -> %zu programs (theirs + those of all %u tracks)", before, menus.size(), n_tracks);
+    }
+    for (u32 j = 0; j < g_db_pipes.size(); j++) g_pipes_of[g_db_pipes[j].vh * 31 + g_db_pipes[j].fh].push_back(j);
     g_prelink_t0 = emscripten_get_now();
-    LOG_W("rsx: prelink: %zu programs of earlier sessions", g_prelink_todo.size());
+    LOG_W("rsx: prelink: %zu programs of earlier sessions in %zu scenes (%zu in no scene: linked when drawn)", g_prelink_db.size(),
+          g_scene_entries.size(), untagged);
 }
 
-// once per frame (flip): translate and issue up to 4 links, poll up to 4 issued ones, delete the linked ones
+// once per frame (flip), from the first picture on (the page's curtain lifted): translate and issue links while fewer
+// than 4 are in flight (1 without parallel compile, the next one once a fence says the GPU process linked it), poll up
+// to 4 issued ones, delete the linked ones. Windows/D3D11 browsers reached the start
+// screen at 9-13 s but lifted the curtain 10-80 s later at 0.5-11 fps, the prelink never done by then: hundreds of
+// FXC links issued from the first flip queued ahead of the start screen's own programs. macOS/Metal links them in 4.8 s.
+GLsync g_prelink_fence = nullptr;
+u32 g_frame_scene = 0;   // g_scene_tag at the last flip (the draws of a frame tag their programs with it)   // without parallel compile: the last link issued
 void prelink_step() {
-    const int batch = g_parallel_compile ? 4 : 2;
-    if (g_prelink_next < g_prelink_todo.size()) {
+    if (!g_boot_visible.load(std::memory_order_acquire)) return;
+    const int batch = g_parallel_compile ? 4 : 1;
+    if (g_prelink_fence) {
+        if (glClientWaitSync(g_prelink_fence, 0, 0) == GL_TIMEOUT_EXPIRED) return;
+        glDeleteSync(g_prelink_fence);
+        g_prelink_fence = nullptr;
+    }
+    if (const u32 scene = g_scene_tag.load(std::memory_order_acquire); scene != g_prelink_scene) {
+        g_prelink_scene = scene;
+        if (auto it = g_scene_entries.find(scene); it != g_scene_entries.end()) {
+            for (auto i = it->second.rbegin(); i != it->second.rend(); ++i) g_prelink_q.push_front(*i);
+            g_prelink_scene_t0 = emscripten_get_now();
+            g_prelink_drained = false;
+            LOG_W("rsx: prelink: scene %08x: %zu programs", scene, it->second.size());
+        }
+    }
+    if (!g_prelink_q.empty() && g_prelink_wait.size() < (size_t)batch) {
         const double t0 = emscripten_get_now();
         u32 saved_vp[512 * 4];
         memcpy(saved_vp, vp_words, sizeof(saved_vp));
-        for (int issued = 0; issued < batch && g_prelink_next < g_prelink_todo.size(); g_prelink_next++) {
-            const ProgEntry& e = g_prelink_todo[g_prelink_next];
+        while (g_prelink_wait.size() < (size_t)batch && !g_prelink_q.empty()) {
+            const ProgEntry& e = g_prelink_db[g_prelink_q.front()];
+            g_prelink_q.pop_front();
             const u64 key = e.r.vh * 31 + e.r.fh;
-            if (g_programs.count(key) || g_prelinked.count(key)) continue;   // drawn already (or a repeated entry)
+            if (g_programs.count(key) || g_prelinked.count(key)) { queue_pipes(key); continue; }   // drawn already (or linked for another scene)
             auto vit = g_vp_cache.find(e.r.vh);
             if (vit == g_vp_cache.end()) {
                 memcpy(&vp_words[e.r.vp_start * 4], e.vp.data(), e.vp.size() * 4);
@@ -1362,16 +1015,12 @@ void prelink_step() {
             glLinkProgram(prog);
             g_prelink_wait.push_back({key, e.r.vh, e.r.fh, prog, fit->second.second.tex_used, vit->second.compact_vc});
             g_prelink_issued++;
-            issued++;
         }
         memcpy(vp_words, saved_vp, sizeof(saved_vp));
         g_vp_gen++;
+        if (!g_parallel_compile) g_prelink_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         g_prelink_ms += emscripten_get_now() - t0;
-        if (g_prelink_next >= g_prelink_todo.size()) {
-            LOG_W("rsx: prelink: %u links issued in %.0f ms of render thread time", g_prelink_issued, g_prelink_ms);
-            std::vector<ProgEntry>().swap(g_prelink_todo);
-            g_prelink_next = 0;
-        }
+        if (g_prelink_q.empty()) LOG_W("rsx: prelink: %u links issued in %.0f ms of render thread time", g_prelink_issued, g_prelink_ms);
     }
     for (int polls = 0; polls < batch && !g_prelink_wait.empty(); polls++) {
         GLint done = 1;
@@ -1393,12 +1042,15 @@ void prelink_step() {
             p.tex_used = w.tex_used;
             p.compact_vc = w.compact_vc;
             setup_program(p);
+            queue_pipes(w.key);
         }
-        if (g_prelink_wait.empty() && g_prelink_todo.empty())
-            LOG_W("rsx: prelink: all linked %.0f ms after the start, %zu programs ready", emscripten_get_now() - g_prelink_t0, g_prelinked.size());
+    }
+    if (!g_prelink_drained && g_prelink_wait.empty() && g_prelink_q.empty()) {
+        g_prelink_drained = true;
+        LOG_W("rsx: prelink: all linked %.0f ms after the start, %zu programs ready (scene %08x in %.0f ms)", emscripten_get_now() - g_prelink_t0,
+              g_prelinked.size(), g_prelink_scene, emscripten_get_now() - g_prelink_scene_t0);
     }
 }
-#endif
 Program* get_program(std::vector<float>& fp_consts, bool critical = false) {
     u32 vp_start = reg(0x1EA0) & 511;
     static u32 memo_gen = 0, memo_start = 0, vp_len = 0;
@@ -1424,9 +1076,11 @@ Program* get_program(std::vector<float>& fp_consts, bool critical = false) {
 
     // Per-frame FP memo: avoids re-scanning/hashing FP bytecode and g_fp_cache/g_vp_cache lookups on every draw
     struct FpMemo { u32 ea = 0, ctl = 0, cmask = 0; u64 frame = ~0ull, fh = 0; const FPInfo* fpi = nullptr; };
-    static FpMemo fpmemo[64];
+    // 1024 slots by a mixed key: the 64-slot table (ea bits only) collided on ~45% of a race's 2,500 draws per frame
+    // (F1CE_PROF fp_hashes ~1,100/frame), each a full hash_fp of the bytecode plus a g_fp_cache lookup
+    static FpMemo fpmemo[1024];
     const u32 ctl_bits = shader_control & 0x4E;
-    FpMemo& fm = fpmemo[((fp_ea >> 6) ^ (fp_ea >> 13) ^ cube_mask) & 63];
+    FpMemo& fm = fpmemo[mix64((u64)fp_ea ^ ((u64)cube_mask << 32) ^ ((u64)ctl_bits << 48)) & 1023];
     u64 fh;
     const FPInfo* fpi_ptr = nullptr;
     u32 fp_size = 0;
@@ -1434,14 +1088,19 @@ Program* get_program(std::vector<float>& fp_consts, bool critical = false) {
         fh = fm.fh;
         fpi_ptr = fm.fpi;
     } else {
-        fh = hash_fp(fp_ea, fp_size) ^ ((u64)ctl_bits << 56);
-        if (cube_mask) fh ^= (u64)cube_mask * 0x9E3779B97F4A7C15ull;
+        u32 used_tex = 0;
+        fh = hash_fp(fp_ea, fp_size, &used_tex) ^ ((u64)ctl_bits << 56);
+        g_fp_hashes_win++;
+        // Mask cube_mask against units this fragment program actually samples: leftover cube bindings on unused RSX
+        // units previously cloned ~20 identical samplerCube vs sampler2D programs and ANGLE Metal pipeline keys.
+        const u32 eff_cube = cube_mask & used_tex;
+        if (eff_cube) fh ^= (u64)eff_cube * 0x9E3779B97F4A7C15ull;
         auto fit = g_fp_cache.find(fh);
         if (fit == g_fp_cache.end()) {
             static const char* stop_hash = getenv("F1CE_FP_STOP_HASH");
             g_fp_stop_here = !stop_hash || strtoull(stop_hash, nullptr, 16) == fh;
             g_fp_hash_cur = fh;
-            FPInfo info = translate_fp(fp_ea, shader_control, cube_mask);
+            FPInfo info = translate_fp(fp_ea, shader_control, eff_cube);
             LOG_I("rsx: FP GLSL body (ctl %x):\n%s", shader_control, info.glsl.substr(info.glsl.find("void main")).c_str());
             if (getenv("F1CE_DUMP_SHADERS")) {   // debug: full translated source per fragment program
                 char name[48];
@@ -1465,19 +1124,17 @@ Program* get_program(std::vector<float>& fp_consts, bool critical = false) {
 
     u64 key = vh * 31 + fh;
     struct ProgSlot { u64 key = ~0ull; Program* p = nullptr; };
-    static ProgSlot pcache[64];
-    ProgSlot& ps = pcache[(key ^ (key >> 11)) & 63];
+    static ProgSlot pcache[1024];
+    ProgSlot& ps = pcache[mix64(key) & 1023];
     if (ps.key == key && ps.p) return ps.p;
     auto pit = g_programs.find(key);
     if (pit != g_programs.end()) { ps = {key, &pit->second}; return &pit->second; }
-#ifdef __EMSCRIPTEN__
     if (auto pre = g_prelinked.find(key); pre != g_prelinked.end()) {   // linked and set up by prelink_step: moved, not linked again
         Program& np = g_programs[key] = std::move(pre->second);
         g_prelinked.erase(pre);
         ps = {key, &np};
         return &np;
     }
-#endif
 
     auto fit = g_fp_cache.find(fh);
     auto vit = g_vp_cache.find(vh);
@@ -1500,7 +1157,6 @@ Program* get_program(std::vector<float>& fp_consts, bool critical = false) {
         }
         vit = g_vp_cache.emplace(vh, VPEntry{0, std::move(vpi.glsl), vpi.compact_vc}).first;
     }
-#ifdef __EMSCRIPTEN__
     {   // the first new program after 3 s without one: a scene's program burst starts (tools/race_hitch.mjs marks it)
         static double last_new = -1e9;
         const double t = emscripten_get_now();
@@ -1514,79 +1170,15 @@ Program* get_program(std::vector<float>& fp_consts, bool critical = false) {
         if (links >= 24) return nullptr;
         links++;
     }
-#endif
-    db_record(vp_start, vp_len, fp_ea, fp_size, shader_control, cube_mask, vh, fh);
+    db_record(vp_start, vp_len, fp_ea, fp_size, shader_control, cube_mask & fpi.tex_used, vh, fh);
     Program p;
     p.vh = vh;
     p.fh = fh;
     p.tex_used = fpi.tex_used;
-#ifdef __EMSCRIPTEN__
     p.compact_vc = vit->second.compact_vc;
-#endif
     p.prog = glCreateProgram();
     u64 t_link = time_usec();
     GLint ok = 0;
-#ifndef __EMSCRIPTEN__
-    // disk cache key: both sources and the renderer string
-    static const std::string renderer = (const char*)glGetString(GL_RENDERER) + std::string("|") + (const char*)glGetString(GL_VERSION);
-    u64 src_key = 1469598103934665603ull;
-    for (const std::string* str : {&renderer, (const std::string*)&vit->second.glsl, (const std::string*)&fit->second.second.glsl})
-        for (unsigned char ch : *str) { src_key ^= ch; src_key *= 1099511628211ull; }
-    char cache_path[512];
-    snprintf(cache_path, sizeof(cache_path), "%s/%016llx.bin", shader_cache_dir().c_str(), (unsigned long long)src_key);
-    GLuint pre = 0;
-    {
-        std::lock_guard lk(g_pre_m);
-        auto it = g_preloaded.find(src_key);
-        if (it != g_preloaded.end()) { pre = it->second; g_preloaded.erase(it); }
-    }
-    if (!g_used_keys.count(src_key)) {   // remembered for the next sessions' preload
-        g_used_keys.insert(src_key);
-        if (FILE* f = fopen_u8((shader_cache_dir() + "/used.txt").c_str(), "a")) { fprintf(f, "%016llx\n", (unsigned long long)src_key); fclose(f); }
-    }
-    if (pre) {
-        glDeleteProgram(p.prog);
-        p.prog = pre;
-        ok = 1;
-        g_cache_hits++;
-        g_preload_hits++;
-    } else if (FILE* f = fopen_u8(cache_path, "rb")) {
-        u32 format = 0;
-        std::vector<u8> bin;
-        if (fread(&format, 4, 1, f) == 1) {
-            fseek(f, 0, SEEK_END);
-            long n = ftell(f) - 4;
-            fseek(f, 4, SEEK_SET);
-            if (n > 0) { bin.resize((size_t)n); if (fread(bin.data(), 1, bin.size(), f) != bin.size()) bin.clear(); }
-        }
-        fclose(f);
-        if (!bin.empty()) {
-            glProgramBinary(p.prog, format, bin.data(), (GLsizei)bin.size());
-            glGetProgramiv(p.prog, GL_LINK_STATUS, &ok);
-        }
-        if (ok) g_cache_hits++;
-    }
-    if (!ok && start_compile_thread()) {
-        // not cached: linked on the compile thread (the driver needs ~50 ms per program; doing it here stalled the
-        // first frames of a scene for seconds); draws with the program are skipped until it is ready
-        auto job = std::make_shared<CompileJob>();
-        job->prog = p.prog;
-        job->vs = vit->second.glsl;
-        job->fs = fit->second.second.glsl;
-        job->path = cache_path;
-        p.job = job;
-        {
-            std::lock_guard lk(g_cq_m);
-            g_cq.push_back(job);
-        }
-        g_cq_cv.notify_one();
-        g_compiled++;
-        LOG_I("rsx: new program (vp %u instr @%u, fp %u bytes, %zu consts) vp_%016llx fp_%016llx: compiling in the background",
-              vp_len, vp_start, fp_size, fpi.const_offsets.size(), (unsigned long long)vh, (unsigned long long)fh);
-        return &(g_programs[key] = p);
-    }
-#endif
-#ifdef __EMSCRIPTEN__
     {   // WebGL: no status query here (each one waits for the browser's compile and link, 20-100 ms per program on
         // ANGLE/Metal, which froze the first race frames); draw() polls COMPLETION_STATUS_KHR and sets it up when linked
         auto issue = [](GLenum type, const std::string& src) {
@@ -1610,54 +1202,6 @@ Program* get_program(std::vector<float>& fp_consts, bool critical = false) {
               fp_size, fpi.const_offsets.size(), (unsigned long long)vh, (unsigned long long)fh);
         return &(g_programs[key] = p);
     }
-#endif
-    if (!ok) {   // compile and link from source; shader objects are shared between programs
-        static u64 t_vs = 0, t_fs = 0, t_ln = 0, n_ln = 0;
-        u64 t0 = time_usec();
-        if (!vit->second.sh) vit->second.sh = compile(GL_VERTEX_SHADER, vit->second.glsl);
-        u64 t1 = time_usec();
-        if (!fit->second.first) fit->second.first = compile(GL_FRAGMENT_SHADER, fit->second.second.glsl);
-        u64 t2 = time_usec();
-        glAttachShader(p.prog, vit->second.sh);
-        glAttachShader(p.prog, fit->second.first);
-#ifndef __EMSCRIPTEN__
-        glProgramParameteri(p.prog, 0x8257 /*GL_PROGRAM_BINARY_RETRIEVABLE_HINT*/, GL_TRUE);
-#endif
-        glLinkProgram(p.prog);
-        glGetProgramiv(p.prog, GL_LINK_STATUS, &ok);
-        t_vs += t1 - t0; t_fs += t2 - t1; t_ln += time_usec() - t2;
-        if (++n_ln % 20 == 0) LOG_I("rsx: compile time over %llu programs: vs %.0f ms, fs %.0f ms, link %.0f ms", (unsigned long long)n_ln,
-                                    t_vs / 1000.0, t_fs / 1000.0, t_ln / 1000.0);
-#ifndef __EMSCRIPTEN__
-        if (ok) {
-            GLint len = 0;
-            glGetProgramiv(p.prog, 0x8741 /*GL_PROGRAM_BINARY_LENGTH*/, &len);
-            if (len > 0) {
-                std::vector<u8> bin((size_t)len);
-                GLenum format = 0;
-                glGetProgramBinary(p.prog, len, nullptr, &format, bin.data());
-                if (FILE* f = fopen_u8(cache_path, "wb")) { u32 fm = format; fwrite(&fm, 4, 1, f); fwrite(bin.data(), 1, bin.size(), f); fclose(f); }
-            }
-        }
-#endif
-        g_compiled++;
-    }
-    g_compile_us += time_usec() - t_link;
-    if (!ok) {
-        char log[4096];
-        glGetProgramInfoLog(p.prog, sizeof(log), nullptr, log);
-        LOG_E("GL link error: %s", log);
-#ifdef __EMSCRIPTEN__
-        glDeleteProgram(p.prog);
-        p.prog = 0;
-#endif
-    }
-#ifdef __EMSCRIPTEN__
-    if (p.prog)
-#endif
-    setup_program(p);
-    LOG_I("rsx: new program (vp %u instr @%u, fp %u bytes, %zu consts) vp_%016llx fp_%016llx", vp_len, vp_start, fp_size, fpi.const_offsets.size(), (unsigned long long)vh, (unsigned long long)fh);
-    return &(g_programs[key] = p);
 }
 
 // ------------------------------------------------------------------ textures
@@ -1674,36 +1218,11 @@ struct VtxEntry {
     bool id_mod = false;
 };
 std::unordered_map<u64, VtxEntry> g_vtx_cache;   // converted vertex attribute buffers (see draw())
-#ifdef __EMSCRIPTEN__
 // Flat probation table for transient instanced vertex ranges (freq > 1, nverts > 64): keeps 260+/frame shifting
 // frustum-culled ranges out of g_vtx_cache until a key survives 8 distinct unchanged frames.
 constexpr u32 kVtxProbSlots = 2048;
 struct VtxProbation { u64 key = 0, hash = 0; u32 nverts = 0, seen_frame = 0; u8 hits = 0; };
 VtxProbation g_vtx_prob[kVtxProbSlots];
-#endif
-BlockHeap g_heap;    // vertex heap (video memory)
-BlockHeap g_iheap;   // index arena (mapped, see iarena_init)
-
-// at each flip: fence the frame, return the blocks freed by frames the GPU has finished
-void heap_end_frame([[maybe_unused]] BlockHeap& h) {
-#ifndef __EMSCRIPTEN__
-    if (!h.buf) return;
-    h.fences.push_back({g_frame, (void*)glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)});
-    while (!h.fences.empty()) {
-        GLenum r = glClientWaitSync((GLsync)h.fences.front().second, 0, 0);
-        if (r != GL_ALREADY_SIGNALED && r != GL_CONDITION_SATISFIED && h.fences.size() < 8) break;
-        if (r != GL_ALREADY_SIGNALED && r != GL_CONDITION_SATISFIED)   // too many frames in flight: wait
-            glClientWaitSync((GLsync)h.fences.front().second, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
-        h.done_frame = h.fences.front().first;
-        glDeleteSync((GLsync)h.fences.front().second);
-        h.fences.pop_front();
-    }
-    while (!h.pending.empty() && h.pending.front().frame <= h.done_frame) {
-        heap_insert_free(h, h.pending.front().off, h.pending.front().size);
-        h.pending.pop_front();
-    }
-#endif
-}
 
 GLuint g_attr_buf[16];   // vertex buffer bound to each attribute binding of the VAO
 GLintptr g_attr_off[16];   // ... and its offset
@@ -1712,6 +1231,80 @@ GLintptr g_attr_off[16];   // ... and its offset
 // vertex range a draw uses (the game draws changing sub-ranges of static buffers as the camera moves, which made the
 // range-keyed cache convert ~400k vertices per frame). The converted range grows to cover the draws; each draw binds
 // it at an offset. The content is checked once per frame (every draw for small regions).
+// Regions larger than this carry a 256-byte-step sparse sentinel: once static for 120 frames they are checked by the
+// sentinel every frame and fully every 16th frame (staggered). It was 16 KB, so the race's ~200 static meshes of
+// 2-16 KB (wheels, cockpit, trackside props) were fully hashed every frame: 2.3-2.7 MB of the 7-8 MB vertex data hashed
+// per frame at Silverstone (F1CE_PROF vtxhash-why, 2026-12-08).
+constexpr u32 kRegionSentinelMin = 2048;
+// All slots share unit 20 (guest fragment and vertex textures occupy 0..19). A region can
+// appear at several slots. Keep one converted copy for texture growth and lazy VBO fallback.
+// Reserve the CPU mirror once to avoid doubling it in the fixed wasm heap. The texture
+// grows to at most 64 MiB: 48 MiB cached plus up to 16 MiB valid for a single flush.
+struct PullArena {
+    static constexpr u32 width = 4096, max_static = 3u << 20, max_stream = 1u << 20;
+    GLuint tex = 0, vao = 0, ibo = 0;
+    u32 capacity = 0, draws = 0;
+    bool requested = false;
+    std::vector<float> data, stream;
+    std::vector<u32> free_blocks[22];
+
+    void upload(u32 base, u32 count, const float* src) {
+        while (count) {
+            const u32 x = base % width, w = std::min(width - x, count);
+            const u32 h = w == width ? count / width : 1;
+            glTexSubImage2D(GL_TEXTURE_2D, 0, x, base / width, w, h, GL_RGBA, GL_FLOAT, src);
+            src += w * h * 4;
+            base += w * h;
+            count -= w * h;
+        }
+    }
+
+    void init() {
+        data.reserve(max_static * 4);
+        const u32 prev = g_active_unit;
+        active_unit(20);
+        glGenTextures(1, &tex);
+        glGenVertexArrays(1, &vao);
+        bind_tex2d(tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        // Warm-up and fallback draws still need a complete sampler before the first upload.
+        capacity = width;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, width, 1, 0, GL_RGBA, GL_FLOAT, nullptr);
+        active_unit(prev);
+    }
+
+    void write(u32 base, u32 count, const float* src) {
+        const u32 prev = g_active_unit;
+        active_unit(20);
+        if (base + count > capacity) {
+            capacity = 1u << ilog2(base + count);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, width, capacity / width, 0, GL_RGBA, GL_FLOAT, nullptr);
+            upload(0, data.size() / 4, data.data());
+            if (base >= data.size() / 4) upload(base, count, src);
+        } else upload(base, count, src);
+        active_unit(prev);
+    }
+
+    void bind(GLuint index) {
+        bind_vao(vao);
+        if (ibo != index) {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index);
+            ibo = index;
+        }
+        ++draws;
+    }
+} g_pull;
+
+void pull_bases(Program& p, const GLint* bases) {
+    if (p.loc_va < 0 || !memcmp(p.u_va, bases, sizeof(p.u_va))) return;
+    glUniform4iv(p.loc_va, 4, bases);
+    memcpy(p.u_va, bases, sizeof(p.u_va));
+}
+
+struct RegionEntry;
+void pull_reclaim_stale(const RegionEntry* keep);
+
 struct RegionEntry {
     GLuint buf = 0;
     u32 base_ea = 0, fmt = 0, first = 0, count = 0;
@@ -1719,9 +1312,61 @@ struct RegionEntry {
     u64 last_change = 0;   // frame the content last changed: recently changing small regions are checked every draw
     u64 dyn_until = 0;     // web pass-batch: stream directly into pass_vbo while actively changing every frame
     u8 changes = 0;
+    bool grown = false;    // F1CE_PROF: last_change came from a grow, not from a content change
     bool partial = false;  // set if a full check ever differed while sparse sentinel matched
+    u32 pull_base = 0, pull_size = 0;
+    bool vbo_stale = false;
+
+    void release_pull() const {
+        if (pull_size) g_pull.free_blocks[ilog2(pull_size)].push_back(pull_base);
+    }
+    float* pull_storage() {
+        if (count > pull_size) {
+            release_pull();
+            pull_size = 0;
+            if (count > (1u << 21)) return nullptr;  // largest power of two within max_static
+            const u32 order = ilog2(count), size = 1u << order;
+            auto& free = g_pull.free_blocks[order];
+            if (!free.empty()) {
+                pull_base = free.back();
+                free.pop_back();
+            } else {
+                pull_base = g_pull.data.size() / 4;
+                if (pull_base + size > PullArena::max_static) {
+                    pull_reclaim_stale(this);
+                    if (!free.empty()) {
+                        pull_base = free.back();
+                        free.pop_back();
+                    } else {
+                        return nullptr;
+                    }
+                } else {
+                    g_pull.data.resize((pull_base + size) * 4);
+                }
+            }
+            pull_size = size;
+        }
+        return g_pull.data.data() + pull_base * 4;
+    }
+    void ensure_vbo() {
+        if (!vbo_stale) return;
+        bind_vbo(buf);
+        glBufferData(GL_ARRAY_BUFFER, count * 16, g_pull.data.data() + pull_base * 4, GL_DYNAMIC_DRAW);
+        vbo_stale = false;
+    }
 };
 std::unordered_map<u64, RegionEntry> g_regions;
+void pull_reclaim_stale(const RegionEntry* keep) {
+    for (auto& kv : g_regions) {
+        RegionEntry& e = kv.second;
+        if (&e != keep && e.pull_size && e.last_frame + 120 < g_frame) {
+            e.release_pull();
+            e.pull_size = 0;
+            e.pull_base = 0;
+            e.vbo_stale = false;
+        }
+    }
+}
 
 struct TexEntry { GLuint tex = 0; u64 hash = 0; u32 w = 0, h = 0, fmt = 0; u8 levels = 0; GLenum internal_fmt = 0; u64 checked_frame = ~0ull, hashed_frame = 0, last_change = 0; };
 std::unordered_map<u64, TexEntry> g_textures;
@@ -1739,9 +1384,7 @@ void evict_textures() {
         } else ++it;
     }
     if (n) {
-#ifdef __EMSCRIPTEN__
         g_tex_evict_epoch++;
-#endif
         LOG_I("rsx: released %u textures unused since frame %llu", n, (unsigned long long)cutoff);
     }
 }
@@ -1751,65 +1394,10 @@ void evict_textures() {
 // shader deswizzles and converts them (the formats of the CPU loop below, same results) straight into the texture
 // level. The CPU loop read every texel through ld32/ld16 and cost tens of ms for large textures (the crowd's
 // 2048x2048 table, video planes every frame): stutter when new textures appeared. F1CE_TEX_CPU=1: the CPU loop.
-#ifndef __EMSCRIPTEN__
-GLuint g_tex_cs = 0, g_tex_staging = 0, g_tex_staging_tex = 0;
-GLint g_tex_cs_lvl = -1, g_tex_cs_lay = -1;
-bool tex_gpu() {
-    static int state = 0;
-    if (state) return state > 0;
-    state = -1;
-    if (getenv("F1CE_TEX_CPU") || !glDispatchCompute || !glBindImageTexture || !glTexBuffer) return false;
-    static const char* src =
-        "#version 430 core\n"
-        "layout(local_size_x = 8, local_size_y = 8) in;\n"
-        "layout(rgba8) writeonly uniform image2D u_dst;\n"
-        "uniform usamplerBuffer u_src;\n"
-        "uniform ivec4 u_lvl;   // x = byte offset of the level, y = width, z = height, w = format\n"
-        "uniform ivec4 u_lay;   // x = linear, y = row pitch in bytes, z = bytes per texel, w = log2(w) | log2(h) << 8\n"
-        "uint rd8(int a) { return (texelFetch(u_src, a >> 2).r >> uint((a & 3) * 8)) & 255u; }\n"
-        ;
-    const std::string csrc = std::string(src) + tex_decode_glsl();
-    GLuint sh = compile(0x91B9 /*GL_COMPUTE_SHADER*/, csrc);
-    GLuint prog = glCreateProgram();
-    glAttachShader(prog, sh);
-    glLinkProgram(prog);
-    GLint ok = 0;
-    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-    glDeleteShader(sh);
-    if (!ok) {
-        char log[4096] = {};
-        glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
-        LOG_W("rsx: texture decode shader: %s", log);
-        return false;
-    }
-    g_tex_cs = prog;
-    g_tex_cs_lvl = glGetUniformLocation(prog, "u_lvl");
-    g_tex_cs_lay = glGetUniformLocation(prog, "u_lay");
-    glUseProgram(prog);
-    glUniform1i(glGetUniformLocation(prog, "u_src"), 22);
-    glUniform1i(glGetUniformLocation(prog, "u_dst"), 0);
-    glUseProgram(g_cur_prog);
-    glGenBuffers(1, &g_tex_staging);
-    glGenTextures(1, &g_tex_staging_tex);
-    glBindBuffer(GL_TEXTURE_BUFFER, g_tex_staging);
-    glBufferData(GL_TEXTURE_BUFFER, 16, nullptr, GL_STREAM_DRAW);
-    GLuint keep = g_active_unit;
-    active_unit(22);
-    glBindTexture(GL_TEXTURE_BUFFER, g_tex_staging_tex);
-    glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, g_tex_staging);
-    active_unit(keep);
-    state = 1;
-    LOG_I("rsx: textures decoded on the GPU");
-    return true;
-}
-
-#endif
 // On WebGL a clock read crosses into JavaScript, so pay the per-draw cost only for a detailed profile.
 FORCE_INLINE u64 draw_prof_usec() {
-#ifdef __EMSCRIPTEN__
     static const bool profile = getenv("F1CE_PROF") != nullptr || getenv("F1CE_LOG_CONSOLE") != nullptr;
     if (!profile) return 0;
-#endif
     return prof_usec();
 }
 
@@ -1883,6 +1471,10 @@ GLuint upload_texture(u32 unit, bool* is_surface, int* depth_func) {
     }
     u32 size = dxt ? ((w + 3) / 4) * ((h + 3) / 4) * (base_fmt == 0x86 ? 8 : 16) : (linear && pitch ? pitch * h : w * h * bpp);
     u64 key = ((u64)ea << 32) ^ ((u64)fmt << 24) ^ ((u64)w << 12) ^ h;
+    // DXT blocks have no swizzled layout, so their LN bit says nothing about how the texture is used: Silverstone's
+    // 4096x640 DXT5 sky panorama (LN set, static) was fully hashed every frame, 2.5 of the 3.6 MB of texture data
+    // hashed per frame (F1CE_PROF texhash). Linear colour textures (the video planes) keep the every-frame full check.
+    const bool hash_linear = linear && !dxt;
     // the content is checked at most once per frame (a frame binds the same textures thousands of times)
     // large static swizzled/compressed textures (unchanged for 60 frames: art) are re-checked every 8 frames only,
     // staggered per texture; linear ones are always checked (video planes rewritten by the decoder flickered)
@@ -1891,22 +1483,24 @@ GLuint upload_texture(u32 unit, bool* is_surface, int* depth_func) {
         TexEntry& e = it->second;
         if (e.checked_frame == g_frame) return e.tex;
         static const bool tex_nostatic = getenv("F1CE_TEX_NOSTATIC") != nullptr;   // debug
-        if (!tex_nostatic && !linear && !main_mem && size > 4096 && g_frame - e.last_change > 60 && g_frame - e.hashed_frame < 15) { e.checked_frame = g_frame; return e.tex; }
+        if (!tex_nostatic && !hash_linear && !main_mem && size > 4096 && g_frame - e.last_change > 60 && g_frame - e.hashed_frame < 15) { e.checked_frame = g_frame; return e.tex; }
     }
     // content hash (sparse for large static art; full for linear or main-memory textures like Bink video planes)
-    const bool full_hash = linear || main_mem;
+    const bool full_hash = hash_linear || main_mem;
     u32 step = (size > 65536 && !full_hash) ? 64 : 8;
     const u64 hash_start = draw_prof_usec();
     u64 hsh = hash_range(gmem(ea), size, step);
     g_prof.t_texhash += draw_prof_usec() - hash_start;
     g_prof.tex_hashed += size / step * 8;
+    if (g_gl_profile) {   // F1CE_PROF: the textures that cost the most hashing in the report window
+        auto& th = g_tex_hash_win[key];
+        th.bytes += size / step * 8; th.n++; th.w = w; th.h = h; th.fmt = base_fmt | (linear ? 0x100u : 0u) | (main_mem ? 0x200u : 0u);
+    }
     TexEntry& te = g_textures[key];
     te.checked_frame = g_frame;
     te.hashed_frame = g_frame;
     if (te.tex && te.hash == hsh) return te.tex;
-#ifdef __EMSCRIPTEN__
     if (te.tex) flush_pass(2);
-#endif
     te.last_change = g_frame;
     g_tex_upload_seq++;
     static const bool log_tex = getenv("F1CE_LOG_TEX") != nullptr;
@@ -1931,47 +1525,6 @@ GLuint upload_texture(u32 unit, bool* is_surface, int* depth_func) {
     for (u32 m = std::max(iw, ih); m > 1; m >>= 1) max_levels++;
     levels = std::min(levels, max_levels);
     u32 off = 0;
-#ifndef __EMSCRIPTEN__
-    if (!te.tex) glGenTextures(1, &te.tex);
-    bind_tex2d(te.tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    if (!dxt && tex_gpu()) {
-        u32 total = 0;   // the bytes of all levels (they follow level 0 contiguously)
-        for (u32 l = 0; l < levels; l++) {
-            u32 lw = std::max(1u, iw >> l), lh = std::max(1u, ih >> l);
-            total += linear ? (pitch ? pitch * (lh - 1) + lw * bpp : lw * lh * bpp) : lw * lh * bpp;
-        }
-        u64 tc = prof_usec();
-        glBindBuffer(GL_TEXTURE_BUFFER, g_tex_staging);
-        glBufferData(GL_TEXTURE_BUFFER, (total + 3) & ~3u, gmem(lea0), GL_STREAM_DRAW);   // (a new store: no wait)
-        // image stores into an incomplete texture are dropped (GL spec; NVIDIA enforces it, AMD does not): every level
-        // and the level range / filter must exist before the first dispatch, or a texture's first upload stays empty
-        // (static ones for good: the UI box art was missing on NVIDIA)
-        for (u32 l = 0; l < levels; l++)
-            glTexImage2D(GL_TEXTURE_2D, (GLint)l, GL_RGBA8, (GLsizei)std::max(1u, iw >> l), (GLsizei)std::max(1u, ih >> l), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)levels - 1);
-        tex_param_slot(te.tex).max_level = (GLint)levels - 1;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, levels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-        glUseProgram(g_tex_cs);
-        for (u32 l = 0; l < levels; l++) {
-            u32 lw = std::max(1u, iw >> l), lh = std::max(1u, ih >> l);
-            glBindImageTexture(0, te.tex, (GLint)l, GL_FALSE, 0, 0x88B9 /*GL_WRITE_ONLY*/, GL_RGBA8);
-            const GLint lvl[4] = {(GLint)off, (GLint)lw, (GLint)lh, (GLint)base_fmt};
-            const GLint lay[4] = {linear ? 1 : 0, (GLint)(pitch ? pitch : lw * bpp), (GLint)bpp, (GLint)(ilog2(lw) | (ilog2(lh) << 8))};
-            glUniform4iv(g_tex_cs_lvl, 1, lvl);
-            glUniform4iv(g_tex_cs_lay, 1, lay);
-            glDispatchCompute((lw + 7) / 8, (lh + 7) / 8, 1);
-            off += lw * lh * bpp;
-        }
-        glMemoryBarrier(0x00000008 /*GL_TEXTURE_FETCH_BARRIER_BIT*/ | 0x00000020 /*GL_SHADER_IMAGE_ACCESS_BARRIER_BIT*/);
-        glUseProgram(g_cur_prog);
-        g_prof.t_texdec += prof_usec() - tc;
-        g_prof.tex_decoded += size;
-    }
-    u64 tcpu = prof_usec();
-    bool cpu_decode = !dxt && !tex_gpu();
-    for (u32 l = 0; l < levels && (dxt || !tex_gpu()); l++) {
-#else
     const u64 tcpu = prof_usec();
     static const bool dump_textures = getenv("F1CE_DUMP_TEX_PROG") || getenv("F1CE_DUMP_TEX_HASH");
     // S3TC requires level-zero dimensions divisible by four. Debug reads need a color-renderable level.
@@ -1998,14 +1551,12 @@ GLuint upload_texture(u32 unit, bool* is_surface, int* depth_func) {
     const bool cpu_decode = !dxt || !compressed_upload;
     u32 uploaded_bytes = 0;
     for (u32 l = 0; l < levels; l++) {
-#endif
         u32 lw = std::max(1u, iw >> l), lh = std::max(1u, ih >> l);
         u32 lea = lea0 + off;
         if (dxt) {
             GLenum gf = base_fmt == 0x86 ? 0x83F1 /*DXT1 RGBA*/ : base_fmt == 0x87 ? 0x83F2 /*DXT3*/ : 0x83F3 /*DXT5*/;
             u32 lsize = ((lw + 3) / 4) * ((lh + 3) / 4) * (base_fmt == 0x86 ? 8 : 16);
             // DXT blocks are little-endian on RSX as on PC: upload as-is
-#ifdef __EMSCRIPTEN__
             if (!compressed_upload) {
                 auto rgba = webgl2_decode_dxt(gmem(lea), lw, lh, base_fmt);
                 glTexSubImage2D(GL_TEXTURE_2D, (GLint)l, 0, 0, (GLsizei)lw, (GLsizei)lh, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
@@ -2014,9 +1565,6 @@ GLuint upload_texture(u32 unit, bool* is_surface, int* depth_func) {
                 glCompressedTexSubImage2D(GL_TEXTURE_2D, (GLint)l, 0, 0, (GLsizei)lw, (GLsizei)lh, gf, (GLsizei)lsize, gmem(lea));
                 uploaded_bytes += lsize;
             }
-#else
-            glCompressedTexImage2D(GL_TEXTURE_2D, (GLint)l, gf, (GLsizei)lw, (GLsizei)lh, 0, (GLsizei)lsize, gmem(lea));
-#endif
             off += lsize;
             continue;
         }
@@ -2094,15 +1642,10 @@ GLuint upload_texture(u32 unit, bool* is_surface, int* depth_func) {
                 decode_rows([](const u8* p) -> u32 { return (u32)p[1] | ((u32)p[2] << 8) | ((u32)p[3] << 16) | ((u32)p[0] << 24); });
                 break;
         }
-#ifdef __EMSCRIPTEN__
         glTexSubImage2D(GL_TEXTURE_2D, (GLint)l, 0, 0, (GLsizei)lw, (GLsizei)lh, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
         uploaded_bytes += lw * lh * 4u;
-#else
-        define_tex2d(l, GL_RGBA8, lw, lh, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-#endif
         off += lw * lh * bpp;
     }
-#ifdef __EMSCRIPTEN__
     const u64 texture_us = prof_usec() - tcpu;
     ++g_web_perf.textures;
     g_web_perf.texture_us += texture_us;
@@ -2125,19 +1668,6 @@ GLuint upload_texture(u32 unit, bool* is_surface, int* depth_func) {
         glFlush();
         burst_bytes = 0;
     }
-#else
-    if (cpu_decode) { g_prof.t_texdec += prof_usec() - tcpu; g_prof.tex_decoded += size; }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)levels - 1);
-    {
-        auto& tps = tex_param_slot(te.tex);
-        tps.max_level = (GLint)levels - 1;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, levels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-        tps.filter_set = false;   // the level count may have changed: re-apply the sampling state at the next bind
-        tps.seq++;
-    }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    te.w = iw; te.h = ih; te.levels = (u8)levels;
-#endif
     te.fmt = fmt;
     return te.tex;
 }
@@ -2164,9 +1694,7 @@ GLuint cube_texture(u32 u) {
         }
     const u32 pw = ce.rendered ? scaled(w, std::max(target_scale_x(w, w), target_scale_y(w, w))) : w;   // faces at the scale of the render targets they come from (square)
     if (!ce.tex || ce.w != w || ce.pw != pw) {
-#ifdef __EMSCRIPTEN__
         flush_pass(2);
-#endif
         active_unit(u);
         if (!ce.tex) glGenTextures(1, &ce.tex);
         glBindTexture(GL_TEXTURE_CUBE_MAP, ce.tex);
@@ -2179,9 +1707,6 @@ GLuint cube_texture(u32 u) {
         glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-#ifndef __EMSCRIPTEN__
-        glEnable(0x884F /*GL_TEXTURE_CUBE_MAP_SEAMLESS*/);
-#endif
         ce.w = w;
         ce.pw = pw;
         std::fill(ce.seq, ce.seq + 6, 0);
@@ -2193,9 +1718,7 @@ GLuint cube_texture(u32 u) {
     if (!ce.rendered && ce.check.frame != g_frame) {
         const CubeSource src = cube_source(u);
         if (cube_source_changed(src, ce.check)) {
-#ifdef __EMSCRIPTEN__
             flush_pass(2);
-#endif
             std::vector<u32> rgba((size_t)w * w);
             active_unit(u);
             glBindTexture(GL_TEXTURE_CUBE_MAP, ce.tex);
@@ -2217,9 +1740,7 @@ GLuint cube_texture(u32 u) {
         if (it == g_surfaces.end() || !it->second.tex || it->second.width != w || it->second.height != w) continue;
         if (it->second.write_seq == ce.seq[f]) continue;
         if (!blitted) {
-#ifdef __EMSCRIPTEN__
             flush_pass(2);
-#endif
             if (!blit_fbo) glGenFramebuffers(1, &blit_fbo);
             glDisable(GL_SCISSOR_TEST);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, blit_fbo);
@@ -2230,6 +1751,7 @@ GLuint cube_texture(u32 u) {
         srgb_write(false);
         GLint fw = (GLint)(scaled(it->second.width, it->second.scale_x)), fh = (GLint)(scaled(it->second.height, it->second.scale_y));
         glBlitFramebuffer(0, 0, fw, fh, 0, (GLint)pw, (GLint)pw, 0, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        g_pr_blits[1]++;
         ce.seq[f] = it->second.write_seq;
     }
     if (blitted) {   // back to the draw's target, viewport and scissor
@@ -2268,9 +1790,7 @@ GLuint upload_vertex_texture(u32 u) {
     TexEntry& te = g_textures[key];
     te.checked_frame = g_frame;
     if (te.tex && te.hash == hsh) return te.tex;
-#ifdef __EMSCRIPTEN__
     flush_pass(2);
-#endif
     if (!te.tex) {
         glGenTextures(1, &te.tex);
         LOG_I("rsx: vertex texture %u: ea=%08x fmt=%02x %ux%u pitch=%u", u, ea, fmt, w, h, pitch);
@@ -2307,9 +1827,6 @@ GLint wrap_mode(u32 v) {
         case 1: return GL_REPEAT;
         case 2: return GL_MIRRORED_REPEAT;
         case 3: return GL_CLAMP_TO_EDGE;
-#ifndef __EMSCRIPTEN__
-        case 4: return GL_CLAMP_TO_BORDER;
-#endif
         default: return GL_CLAMP_TO_EDGE;
     }
 }
@@ -2317,163 +1834,19 @@ GLint wrap_mode(u32 v) {
 // ------------------------------------------------------------------ draws
 GLuint g_vao = 0, g_vbo[16], g_ibo = 0;
 
-// Stream ring: one persistently mapped buffer for data used by a single frame (vertices and index lists the game
-// writes anew every frame: ~140k vertices and ~550k indices). Converting straight into mapped memory and drawing at
-// an offset replaces a glBufferData per draw (expensive in the AMD driver). Eight segments, each fenced when left
-// and waited for before it is reused.
-struct StreamRing {
-    static constexpr u32 SEGS = 8, SEG = 8u << 20;
-    GLuint buf = 0;
-    u8* ptr = nullptr;
-    u32 pos = 0;
-    GLsync fence[SEGS] = {};
-} g_ring;
-
-#ifndef __EMSCRIPTEN__
-void ring_init() {
-    static const bool off = getenv("F1CE_NO_RING") != nullptr;   // debug
-    if (off || !glBufferStorage || !glFenceSync) return;
-    const GLbitfield fl = GL_MAP_WRITE_BIT | 0x40 /*GL_MAP_PERSISTENT_BIT*/ | 0x80 /*GL_MAP_COHERENT_BIT*/;
-    glGenBuffers(1, &g_ring.buf);
-    glBindBuffer(GL_ARRAY_BUFFER, g_ring.buf);
-    glBufferStorage(GL_ARRAY_BUFFER, (GLsizeiptr)StreamRing::SEGS * StreamRing::SEG, nullptr, fl);
-    g_ring.ptr = (u8*)glMapBufferRange(GL_ARRAY_BUFFER, 0, (GLsizeiptr)StreamRing::SEGS * StreamRing::SEG, fl);
-    if (!g_ring.ptr) LOG_W("rsx: stream ring unavailable");
-    else LOG_I("rsx: stream ring %u MB", StreamRing::SEGS * StreamRing::SEG >> 20);
-}
-
-#endif
-// space for `bytes` (16-byte aligned) in the ring: pointer to write to and its buffer offset, or nullptr
-u8* ring_alloc(u32 bytes, ptrdiff_t* off) {
-    if (!g_ring.ptr || bytes > StreamRing::SEG) return nullptr;
-    u32 pos = (g_ring.pos + 15) & ~15u;
-    u32 seg = pos / StreamRing::SEG;
-    if (seg >= StreamRing::SEGS || (pos + bytes - 1) / StreamRing::SEG != seg) {   // into the next segment
-        u32 cur = std::min(seg, StreamRing::SEGS - 1);
-        u32 next = (cur + 1) % StreamRing::SEGS;
-        if (g_ring.fence[cur]) glDeleteSync(g_ring.fence[cur]);
-        g_ring.fence[cur] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (g_ring.fence[next]) {   // the GPU must be done with the segment's previous contents
-            u64 tw = prof_usec();
-            glClientWaitSync(g_ring.fence[next], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
-            g_prof.t_ringwait += prof_usec() - tw;
-            g_prof.ring_segs++;
-            glDeleteSync(g_ring.fence[next]);
-            g_ring.fence[next] = nullptr;
-        }
-        pos = next * StreamRing::SEG;
-    }
-    g_ring.pos = pos + bytes;
-    *off = (ptrdiff_t)pos;
-    return g_ring.ptr + pos;
-}
-// Vertex heap (vertex pulling): raw guest vertex data that stays for several frames, in one buffer in video memory
-// (the stream ring is mapped, i.e. usually system memory). Data goes through the ring and a GPU copy: glBufferSubData
-// into the heap while draws read it stalled the AMD driver (0.1 fps). Blocks are never rewritten: changed data gets
-// a new block and the old one is reused only after the GPU finished the frame that freed it.
-#ifndef __EMSCRIPTEN__
-void heap_init() {
-    static const bool cpu = getenv("F1CE_VTX_CPU") != nullptr;
-    if (cpu || !g_ring.ptr || !glTexBuffer) return;
-    GLint max_texels = 0;
-    glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &max_texels);
-    g_heap.size = 256u << 20;
-    if ((u64)max_texels * 4 < g_heap.size || (u64)max_texels * 4 < (u64)StreamRing::SEGS * StreamRing::SEG) {
-        LOG_W("rsx: buffer textures too small (%d texels): vertex pulling off", max_texels);
-        return;
-    }
-    glGenBuffers(1, &g_heap.buf);
-    glBindBuffer(GL_TEXTURE_BUFFER, g_heap.buf);
-    glBufferStorage(GL_TEXTURE_BUFFER, g_heap.size, nullptr, 0x0100 /*GL_DYNAMIC_STORAGE_BIT*/);
-    glGenTextures(1, &g_heap.tex);
-    glGenTextures(1, &g_heap.ring_tex);
-    active_unit(20);
-    glBindTexture(GL_TEXTURE_BUFFER, g_heap.ring_tex);
-    glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, g_ring.buf);
-    active_unit(21);
-    glBindTexture(GL_TEXTURE_BUFFER, g_heap.tex);
-    glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, g_heap.buf);
-    active_unit(0);
-    heap_insert_free(g_heap, 0, g_heap.size);
-    g_vtx_gpu = true;
-    LOG_I("rsx: vertex pulling on (heap %u MB)", g_heap.size >> 20);
-}
-
-#endif
-// Index arena: every index list lives in one persistently mapped buffer, bound once as the VAO's element buffer:
-// [0, IDX_RING) is a stream ring for lists used by one draw (four fenced segments), the rest a block heap for the
-// cached ones (written through the mapping). A buffer per list cost a glBindBuffer per draw and a glBufferData per
-// rebuild (~1.2 ms per frame in the race). Indices are small enough to be read from system memory.
-constexpr u32 IDX_SIZE = 96u << 20, IDX_RING = 16u << 20, IDX_SEGS = 4, IDX_SEG = IDX_RING / IDX_SEGS;
-struct IdxRing { u32 pos = 0; GLsync fence[IDX_SEGS] = {}; } g_iring;
-bool g_idx_rebind = false;   // a draw used a buffer of its own: the arena goes back to the element binding after it
-
-#ifndef __EMSCRIPTEN__
-void iarena_init() {
-    if (!glBufferStorage || !glFenceSync || getenv("F1CE_NO_IDX_ARENA")) return;
-    const GLbitfield fl = GL_MAP_WRITE_BIT | 0x40 /*GL_MAP_PERSISTENT_BIT*/ | 0x80 /*GL_MAP_COHERENT_BIT*/;
-    glGenBuffers(1, &g_iheap.buf);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_iheap.buf);   // the VAO keeps it
-    glBufferStorage(GL_ELEMENT_ARRAY_BUFFER, IDX_SIZE, nullptr, fl);
-    g_iheap.ptr = (u8*)glMapBufferRange(GL_ELEMENT_ARRAY_BUFFER, 0, IDX_SIZE, fl);
-    if (!g_iheap.ptr) { LOG_W("rsx: index arena unavailable"); return; }
-    g_iheap.size = IDX_SIZE;
-    heap_insert_free(g_iheap, IDX_RING, IDX_SIZE - IDX_RING);
-    LOG_I("rsx: index arena %u MB", IDX_SIZE >> 20);
-}
-
-#endif
-// space for one draw's list in the arena's ring: pointer and offset, or nullptr
-u8* iring_alloc(u32 bytes, ptrdiff_t* off) {
-    if (!g_iheap.ptr || bytes > IDX_SEG) return nullptr;
-    u32 pos = (g_iring.pos + 15) & ~15u;
-    u32 seg = pos / IDX_SEG;
-    if (seg >= IDX_SEGS || (pos + bytes - 1) / IDX_SEG != seg) {   // into the next segment
-        u32 cur = std::min(seg, IDX_SEGS - 1), next = (cur + 1) % IDX_SEGS;
-        if (g_iring.fence[cur]) glDeleteSync(g_iring.fence[cur]);
-        g_iring.fence[cur] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (g_iring.fence[next]) {   // the GPU must be done with the segment's previous lists
-            u64 tw = prof_usec();
-            glClientWaitSync(g_iring.fence[next], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
-            g_prof.t_ringwait += prof_usec() - tw;
-            g_prof.ring_segs++;
-            glDeleteSync(g_iring.fence[next]);
-            g_iring.fence[next] = nullptr;
-        }
-        pos = next * IDX_SEG;
-    }
-    g_iring.pos = pos + bytes;
-    *off = (ptrdiff_t)pos;
-    return g_iheap.ptr + pos;
-}
-
-// a list used by this draw only: its offset in the element buffer bound for the draw
-#ifdef __EMSCRIPTEN__
 // index uploads go through GL_COPY_WRITE_BUFFER (allowed for element buffers in WebGL2): binding ELEMENT_ARRAY_BUFFER is
 // VAO state, so each upload first had to bind the shared VAO (~1100 extra bindVertexArray per race frame)
 GLuint g_cw_buf = 0;
 inline void bind_copy_write(GLuint b) {
     if (g_cw_buf != b) { glBindBuffer(GL_COPY_WRITE_BUFFER, b); g_cw_buf = b; }
 }
-#endif
 ptrdiff_t idx_stream(const u32* data, u32 n) {
-    ptrdiff_t off;
-    if (u8* p = iring_alloc(n * 4, &off)) { memcpy(p, data, (size_t)n * 4); return off; }
-#ifdef __EMSCRIPTEN__
     bind_copy_write(g_ibo);
     glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)n * 4, data, GL_STREAM_DRAW);
     WEB_UP(idx, n * 4);
     return 0;
-#else
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ibo);   // larger than a ring segment (or no arena): its own buffer
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)n * 4, data, GL_STREAM_DRAW);
-    WEB_UP(idx, n * 4);
-    g_idx_rebind = g_iheap.buf != 0;
-    return 0;
-#endif
 }
 
-#ifdef __EMSCRIPTEN__
 static std::vector<u16> g_idx16_scratch;
 inline void pack_idx16(const u32* data, u32 n) {
     g_idx16_scratch.resize(n);
@@ -2505,34 +1878,6 @@ bool idx_store_web(const u32* data, u32 n, bool use_u16, u32& off, u32& bytes) {
     off = (u32)ibo;
     bytes = sz;
     return true;
-}
-#endif
-// a cached list: a new heap block with the data (the old block freed), false when the arena is full
-bool idx_store(const u32* data, u32 n, u32& off, u32& bytes) {
-#ifdef __EMSCRIPTEN__
-    GLuint ibo = (off != ~0u && off != 0) ? (GLuint)off : 0;
-    if (ibo) flush_pass(4);
-    if (!ibo) {   // a new name gets its element-buffer type from a first bind to ELEMENT_ARRAY_BUFFER (in the shared VAO)
-        glGenBuffers(1, &ibo);
-        bind_vao(g_vao);
-        bind_ibo(ibo);
-    }
-    bind_copy_write(ibo);
-    const u32 sz = n * 4;
-    if (off != ~0u && bytes == sz) glBufferSubData(GL_COPY_WRITE_BUFFER, 0, (GLsizeiptr)sz, data);
-    else glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)sz, data, GL_STATIC_DRAW);
-    WEB_UP(idx, sz);
-    off = (u32)ibo;
-    bytes = sz;
-    return true;
-#else
-    heap_free(g_iheap, off, bytes);
-    bytes = n * 4;
-    off = g_iheap.ptr ? heap_alloc(g_iheap, bytes) : ~0u;
-    if (off == ~0u) return false;
-    memcpy(g_iheap.ptr + off, data, bytes);
-    return true;
-#endif
 }
 
 u64 g_draws = 0;
@@ -2665,18 +2010,6 @@ void convert_attr(u32 i, u32 first, u32 count, float* out) {
     }
 }
 
-void heap_copy_begin() {
-    glBindBuffer(GL_COPY_READ_BUFFER, g_ring.buf);
-    glBindBuffer(GL_COPY_WRITE_BUFFER, g_heap.buf);
-#ifdef __EMSCRIPTEN__
-    g_cw_buf = g_heap.buf;
-#endif
-}
-void heap_copy(ptrdiff_t ring_off, u32 heap_off, u32 n) {
-    glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr)ring_off, (GLintptr)heap_off, n);
-}
-constexpr bool LINE_LOOP_AS_STRIP = false;
-constexpr u32 RING_SEG = StreamRing::SEG;
 #include "rsx_draw_shared.inl"
 
 // Direct-mapped pointer caches in front of the two vertex maps, as g_raw_lookup is for g_raw_regions: draw() looks one
@@ -2697,25 +2030,22 @@ void evict_buffers() {
     };
     auto collect_region = [](u64 key, const RegionEntry& entry) {
         g_regions_ptr.drop(key);
+        entry.release_pull();
         if (entry.buf) dead.push_back(entry.buf);
     };
     evict_slice(g_vtx_cache, vertices, 60, collect_vtx);
     evict_slice(g_regions, regions, 60, collect_region);
     for (GLuint b : dead) {
         for (GLuint& a : g_attr_buf) if (a == b) a = 0;   // deleting unbinds it from the VAO
-#ifdef __EMSCRIPTEN__
         if (g_cur_vbo == b) g_cur_vbo = 0;
         mark_vao_dead(b);
-#endif
     }
-#ifdef __EMSCRIPTEN__
     if (!g_dead_ibos_batch.empty()) {
         dead.insert(dead.end(), g_dead_ibos_batch.begin(), g_dead_ibos_batch.end());
         g_dead_ibos_batch.clear();
     }
-#endif
+    if (g_pull.ibo && is_vao_dead(g_pull.ibo)) g_pull.ibo = 0;
     if (!dead.empty()) glDeleteBuffers((GLsizei)dead.size(), dead.data());
-#ifdef __EMSCRIPTEN__
     // OpenGL ES 3.0 / WebGL2 §5.1.3: deleted buffers stay alive in VRAM while referenced by non-bound VAOs.
     // Periodically delete VAOs that pin evicted buffers so ANGLE/Metal reclaims their storage.
     if (g_vao_dead_count >= 512 || (g_vao_dead_count > 0 && (g_frame % 30) == 0)) {
@@ -2732,10 +2062,9 @@ void evict_buffers() {
                 s = WebVaoSlot{};
             }
         }
-        memset(g_vao_dead_mark.data(), 0, g_vao_dead_mark.size());
+        g_vao_dead_mark.clear();
         g_vao_dead_count = 0;
     }
-#endif
 }
 
 static int g_a2c = -1;
@@ -2815,13 +2144,11 @@ void apply_state() {
     apply_state_vals(cur);
 }
 
-#ifdef __EMSCRIPTEN__
-size_t g_pipe_next = 0;
 // once per frame (flip), after the prelink: 2 pipelines of the database drawn into their kind of 16x16 target, the
 // next 2 once the GPU has run those (fence): a cold pipeline costs the GPU process 20-60 ms, and issuing them faster
 // than it compiles queued a 12 s backlog that the next upload or present waited for in the menus
 void pipe_warm_step() {
-    if (g_pipe_next >= g_db_pipes.size()) return;
+    if (g_pipe_q.empty()) return;
     static GLsync fence = nullptr;
     if (fence) {
         GLint st = GL_UNSIGNALED;
@@ -2833,16 +2160,15 @@ void pipe_warm_step() {
     static GLuint fbo[3], vao, vbo;
     static u32 vao_attrs = 0;
     static double ms = 0;
-    const bool prelinking = g_prelink_next < g_prelink_todo.size() || !g_prelink_wait.empty();
     const double t0 = emscripten_get_now();
     int warmed = 0;
-    for (; warmed < 2 && g_pipe_next < g_db_pipes.size(); g_pipe_next++) {
-        const PipeRecord& r = g_db_pipes[g_pipe_next];
+    while (warmed < 2 && !g_pipe_q.empty()) {
+        const PipeRecord& r = g_db_pipes[g_pipe_q.front()];
+        g_pipe_q.pop_front();
         const u64 key = r.vh * 31 + r.fh;
         Program* p = nullptr;
         if (auto it = g_programs.find(key); it != g_programs.end()) p = &it->second;
         else if (auto pit = g_prelinked.find(key); pit != g_prelinked.end()) p = &pit->second;
-        if (!p && prelinking) break;   // (its program may still be on its way)
         const u32 tgt = (r.flags >> 4) & 3;
         if (!p || !p->prog || p->linking || (tgt == 2 && msaa_off()) || !g_pipes_drawn.insert(hash_words(reinterpret_cast<const u32*>(&r), sizeof(r) / 4)).second) continue;
         if (!vao) {
@@ -2907,12 +2233,20 @@ void pipe_warm_step() {
         }
         vao_attrs = r.attrs & 0xFFFF;
         glDrawArrays(r.flags >> 8 & 0xFFFF, 0, 3);
+        if (tgt == 1 && !r.color_mask) {   // depth only: also as drawn into a target without a colour buffer (color_writes)
+            const GLenum none = GL_NONE, c0 = GL_COLOR_ATTACHMENT0;
+            glDrawBuffers(1, &none);
+            glDrawArrays(r.flags >> 8 & 0xFFFF, 0, 3);
+            glDrawBuffers(1, &c0);
+        }
         warmed++;
     }
     if (warmed) fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     ms += emscripten_get_now() - t0;
-    if (g_pipe_next >= g_db_pipes.size())
-        LOG_W("rsx: pipeline warm-up: %zu pipelines of earlier sessions drawn by %.0f ms after the start (%.0f ms of render thread time)", g_db_pipes.size(), emscripten_get_now() - g_prelink_t0, ms);
+    static u32 total = 0, logged_scene = ~0u;
+    total += warmed;
+    if (warmed && g_pipe_q.empty() && g_prelink_drained && logged_scene != g_prelink_scene && (logged_scene = g_prelink_scene, true))
+        LOG_W("rsx: pipeline warm-up: %u pipelines of earlier sessions drawn by %.0f ms after the start (%.0f ms of render thread time)", total, emscripten_get_now() - g_prelink_t0, ms);
 }
 
 // Pass-batched staging: coalesces all streamed indices, streamed vertices, and compacted 26-slot VP UBO snapshots
@@ -2922,6 +2256,8 @@ struct PassCmd {
     enum Kind : u8 { CMD_DRAW, CMD_ZPASS_OPEN, CMD_ZPASS_CLOSE };
     Kind kind = CMD_DRAW;
     bool a2c = false, idx_u16 = false, idx_is_pass = false, can_vao = false;
+    bool pull = false;
+    bool pass_vao = false;   // all attributes interleaved (AoS) in the pass VBO from offset 0: g_pass_vaos by (slot, active)
     GLuint query = 0, static_ibo = 0;
     Program* p = nullptr;
     u32 state[13] = {};
@@ -2939,7 +2275,7 @@ struct PassBatch {
     static constexpr u32 POOL = 256;
     GLuint ibo_pool[POOL] = {}, vbo_pool[POOL] = {}, ubo_pool[POOL] = {};
     u32 pool_slot = 0;
-    u32 last_ubo_d = ~0u, last_ubo_p = ~0u, last_tex_u_off = ~0u;
+    u32 last_ubo_d = ~0u, last_ubo_p = ~0u, last_tex_u_off = ~0u, last_fc_off = ~0u, last_fc_count = 0;
     bool flushing = false;
     u32 f_flushes = 0, f_cmds = 0, f_idx_b = 0, f_vtx_b = 0, f_ubo_b = 0;
     u32 f_why[8] = {};
@@ -2954,6 +2290,54 @@ struct PassBatch {
     std::vector<PassCmd> cmds;
 } g_pass;
 
+// VAOs of all-streamed draws. Their vertices sit interleaved in the pass VBO of pool slot `slot` with attribute j of
+// the mask at byte j*16 and stride popcount(active)*16, and their indices carry the draw's base vertex, so the layout
+// depends only on (slot, active): a VAO is built once per key and consecutive same-mask streamed draws bind nothing.
+// Separate from g_web_vaos (static/region buffers) so streamed draws never evict those.
+struct PassVaoSlot {
+    GLuint vao = 0;
+    u32 slot = ~0u, active = 0, enabled = 0, stamp = 0;
+};
+PassVaoSlot g_pass_vaos[4096];   // 2048 sets x 2 ways
+u32 g_pass_vao_tick = 1;
+
+static void bind_pass_vao(u32 slot, u32 active, GLuint vbo, GLuint ibo) {
+    const u32 set_base = (u32)((mix64(((u64)slot << 32) ^ (u64)active) & 2047u) << 1);
+    auto match = [&](const PassVaoSlot& c) { return c.vao && c.slot == slot && c.active == active; };
+    u32 way = match(g_pass_vaos[set_base]) ? 0u : match(g_pass_vaos[set_base + 1]) ? 1u : 2u;
+    if (g_gl_profile) { g_gl_cache_calls.d_vao_ok++; g_gl_cache_calls.d_vao_hit += way < 2u; }
+    if (way < 2u) {
+        PassVaoSlot& s = g_pass_vaos[set_base + way];
+        s.stamp = ++g_pass_vao_tick;
+        bind_vao(s.vao);
+        return;
+    }
+    const PassVaoSlot& s0 = g_pass_vaos[set_base], &s1 = g_pass_vaos[set_base + 1];
+    way = !s0.vao ? 0u : (!s1.vao ? 1u : (s1.stamp < s0.stamp ? 1u : 0u));
+    PassVaoSlot& s = g_pass_vaos[set_base + way];
+    const u64 tb = draw_prof_usec();
+    if (!s.vao) glGenVertexArrays(1, &s.vao);
+    bind_vao(s.vao);
+    for (u32 m = s.enabled ^ active; m; ) {
+        const u32 i = (u32)__builtin_ctz(m); m &= m - 1;
+        if (active >> i & 1) glEnableVertexAttribArray(i);
+        else glDisableVertexAttribArray(i);
+    }
+    const GLsizei stride = (GLsizei)__builtin_popcount(active) * 16;
+    bind_vbo(vbo);
+    u32 j = 0;
+    for (u32 m = active; m; ++j) {
+        const u32 i = (u32)__builtin_ctz(m); m &= m - 1;
+        glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(static_cast<uintptr_t>(j * 16u)));
+    }
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+    s.slot = slot;
+    s.active = s.enabled = active;
+    s.stamp = ++g_pass_vao_tick;
+    g_prof.binds++;
+    g_prof.t_bind += draw_prof_usec() - tb;
+}
+
 static void bind_web_vao_or_fallback(u32 active, bool can_vao, const GLuint want_buf[16], const GLintptr want_off[16], GLuint want_ibo) {
     if (can_vao) {
         u64 vk = mix64((u64)active);
@@ -2963,7 +2347,7 @@ static void bind_web_vao_or_fallback(u32 active, bool can_vao, const GLuint want
         }
         const u32 set_base = (u32)((vk & 4095u) << 1);
         auto match_slot = [&](const WebVaoSlot& cand) {
-            if (!cand.vao || cand.epoch != g_vao_epoch || cand.active != active) return false;
+            if (!cand.vao || cand.active != active) return false;
             for (u32 m = active; m; ) {
                 u32 i = (u32)__builtin_ctz(m); m &= m - 1;
                 if (cand.buf[i] != want_buf[i] || cand.off[i] != want_off[i]) return false;
@@ -2975,7 +2359,7 @@ static void bind_web_vao_or_fallback(u32 active, bool can_vao, const GLuint want
         if (!hit && match_slot(g_web_vaos[set_base + 1])) { way = 1; hit = true; }
         if (!hit) {
             const WebVaoSlot& s0 = g_web_vaos[set_base], &s1 = g_web_vaos[set_base + 1];
-            way = (!s0.vao || s0.epoch != g_vao_epoch) ? 0 : ((!s1.vao || s1.epoch != g_vao_epoch) ? 1 : (s1.stamp < s0.stamp ? 1 : 0));
+            way = !s0.vao ? 0 : (!s1.vao ? 1 : (s1.stamp < s0.stamp ? 1 : 0));
         }
         WebVaoSlot& s = g_web_vaos[set_base + way];
         s.stamp = ++g_web_vao_tick;
@@ -2988,7 +2372,8 @@ static void bind_web_vao_or_fallback(u32 active, bool can_vao, const GLuint want
                 s.ibo = want_ibo;
             }
         } else {
-            if (!s.vao) glGenVertexArrays(1, &s.vao);
+            const bool fresh_vao = !s.vao;
+            if (fresh_vao) glGenVertexArrays(1, &s.vao);
             bind_vao(s.vao);
             const u32 diff = s.enabled ^ active;
             for (u32 m = diff; m; ) {
@@ -2998,18 +2383,17 @@ static void bind_web_vao_or_fallback(u32 active, bool can_vao, const GLuint want
             }
             for (u32 m = active; m; ) {
                 u32 i = (u32)__builtin_ctz(m); m &= m - 1;
-                if (s.epoch != g_vao_epoch || s.buf[i] != want_buf[i] || s.off[i] != want_off[i]) {
+                if (fresh_vao || s.buf[i] != want_buf[i] || s.off[i] != want_off[i]) {
                     bind_vbo(want_buf[i]);
                     glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, 16, reinterpret_cast<const void*>(want_off[i]));
                     s.buf[i] = want_buf[i];
                     s.off[i] = want_off[i];
                 }
             }
-            if (s.epoch != g_vao_epoch || s.ibo != want_ibo) {
+            if (fresh_vao || s.ibo != want_ibo) {
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, want_ibo);
                 s.ibo = want_ibo;
             }
-            s.epoch = g_vao_epoch;
             s.active = s.enabled = active;
             g_prof.binds++;
         }
@@ -3051,20 +2435,140 @@ void note_pipe(const PipeRecord& r) {
     }
 }
 
+u64 g_flush_why_win[10] = {}, g_flush_cmds_win = 0;
+u64 g_rg_win[8] = {};   // F1CE_PROF regions: recenter n/verts, grow n/verts, changed n/verts, streamed n/verts   // F1CE_PROF: pass breaks per reason over the report window
+// F1CE_MD_CENSUS=1: how many draws of a pass a multi-draw could issue as one call. A run continues while the program,
+// mode, index type, alpha-to-coverage, state and textures stay the same (what one glMultiDrawElements cannot change);
+// "vtx" also needs the same vertex bindings, "all" also the same uniform offsets and values (one plain draw).
+bool g_md_census = getenv("F1CE_MD_CENSUS") != nullptr;
+u64 g_md[11] = {};   // [8..10] vertex breaks: offsets only, other buffers, other layout   // draws, runs fixed, runs +vtx, runs +all, breaks by: program, state, textures, mode/type
+static void md_census_step(const PassCmd* a, const PassCmd& b) {
+    g_md[0]++;
+    if (!a) { g_md[1]++; g_md[2]++; g_md[3]++; return; }
+    int why = -1;
+    if (a->p != b.p) why = 4;
+    else if (a->mode != b.mode || a->idx_u16 != b.idx_u16 || a->a2c != b.a2c || a->idx_is_pass != b.idx_is_pass) why = 7;
+    else if (memcmp(a->state, b.state, sizeof(a->state))) why = 5;
+    else if (a->tex_mask != b.tex_mask || a->cube_mask != b.cube_mask || a->vtex_mask != b.vtex_mask ||
+             memcmp(a->tex, b.tex, sizeof(a->tex))) why = 6;
+    if (why >= 0) { g_md[why]++; g_md[1]++; g_md[2]++; g_md[3]++; return; }
+    bool vtx = a->pass_vao == b.pass_vao && a->can_vao == b.can_vao && a->active == b.active &&
+               a->vtx_is_pass_mask == b.vtx_is_pass_mask && a->const_attr_mask == b.const_attr_mask &&
+               a->static_ibo == b.static_ibo;
+    for (u32 m = a->active; vtx && m; ) { const u32 i = (u32)__builtin_ctz(m); m &= m - 1; vtx = a->attr_buf[i] == b.attr_buf[i] && a->attr_off[i] == b.attr_off[i]; }
+    if (!vtx) {
+        g_md[2]++; g_md[3]++;
+        // why: same buffers (only offsets move: a base vertex), other buffers, or another layout (mask / VAO kind)
+        if (a->active != b.active || a->pass_vao != b.pass_vao || a->can_vao != b.can_vao || a->vtx_is_pass_mask != b.vtx_is_pass_mask ||
+            a->const_attr_mask != b.const_attr_mask) g_md[10]++;
+        else {
+            bool bufs = a->static_ibo == b.static_ibo;
+            for (u32 m = a->active; bufs && m; ) { const u32 i = (u32)__builtin_ctz(m); m &= m - 1; bufs = a->attr_buf[i] == b.attr_buf[i]; }
+            g_md[bufs ? 8 : 9]++;
+        }
+        return;
+    }
+    const float* f = g_pass.floats.data();
+    const bool same = a->ubo_d_off == b.ubo_d_off && a->ubo_p_off == b.ubo_p_off && a->fc_count == b.fc_count &&
+        (!a->fc_count || a->fc_off == b.fc_off || !memcmp(f + a->fc_off, f + b.fc_off, a->fc_count * 4)) &&
+        (a->tex_u_off == b.tex_u_off || (a->tex_u_off != ~0u && b.tex_u_off != ~0u && !memcmp(f + a->tex_u_off, f + b.tex_u_off, 96 * 4))) &&
+        (!a->const_attr_mask || !memcmp(f + a->const_attr_off, f + b.const_attr_off, __builtin_popcount(a->const_attr_mask) * 16));
+    if (!same) g_md[3]++;
+}
+// F1CE_PASS_REUSE=1: measure real frame-to-frame PassCmd structural reuse (GPURenderBundle feasibility) and classify
+// flushes and glBlitFramebuffer calls by origin (resolve_ms / cube / 2d / present). Zero cost when unset.
+bool g_pass_reuse = getenv("F1CE_PASS_REUSE") != nullptr;
+struct PassReuseState {
+    std::unordered_set<u64> prev_static, cur_static, prev_pt, cur_pt;
+    std::vector<u64> prev_seq, cur_seq;
+    u64 frames = 0, draws = 0, static_buf = 0, rep_static = 0, rep_pt = 0, rep_seq = 0;
+    u64 runs_ge4 = 0, draws_in_runs_ge4 = 0, flushes_fbo = 0, flushes_hud = 0, flushes_sc = 0, flushes_other = 0;
+    u32 cur_run = 0;
+    void end_run() {
+        if (cur_run >= 4) { runs_ge4++; draws_in_runs_ge4 += cur_run; }
+        cur_run = 0;
+    }
+    void step(const PassCmd& c, u32 tgt_class) {
+        draws++;
+        u64 h = 1469598103934665603ull;
+        auto mix = [&](u64 v) { h = mix64(h ^ v); };
+        mix(c.p ? c.p->vh : 0); mix(c.p ? c.p->fh : 0);
+        for (int i = 0; i < 13; i++) mix(c.state[i]);
+        mix(((u64)c.a2c << 32) | ((u64)c.mode << 16) | ((u64)c.idx_u16 << 8) | tgt_class);
+        mix(((u64)c.tex_mask << 32) | c.cube_mask);
+        for (u32 m = c.tex_mask; m; ) { const u32 u = (u32)__builtin_ctz(m); m &= m - 1; mix(((u64)u << 32) | c.tex[u]); }
+        cur_pt.insert(h);
+        if (prev_pt.count(h)) rep_pt++;
+        const bool is_static = !c.idx_is_pass && !c.pass_vao && c.vtx_is_pass_mask == 0;
+        if (is_static) static_buf++;
+        mix(((u64)is_static << 60) | ((u64)c.active << 32) | c.idx_count);
+        mix(((u64)c.static_ibo << 32) | c.idx_off);
+        for (u32 m = c.active; m; ) {
+            const u32 i = (u32)__builtin_ctz(m); m &= m - 1;
+            mix(((u64)i << 48) ^ ((u64)c.attr_buf[i] << 16) ^ (u64)c.attr_off[i]);
+        }
+        if (is_static) {
+            cur_static.insert(h);
+            if (prev_static.count(h)) {
+                rep_static++;
+                cur_run++;
+            } else {
+                end_run();
+            }
+            const size_t pos = cur_seq.size();
+            cur_seq.push_back(h);
+            if (pos < prev_seq.size() && prev_seq[pos] == h) rep_seq++;
+        } else {
+            end_run();
+            cur_seq.push_back(0);
+        }
+    }
+    void on_flush(u32 why) {
+        end_run();
+        if (why == 0) flushes_fbo++;
+        else if (why == 8) flushes_hud++;
+        else if (why == 9) flushes_sc++;
+        else flushes_other++;
+    }
+    void on_frame() {
+        end_run();
+        frames++;
+        prev_static.swap(cur_static); cur_static.clear();
+        prev_pt.swap(cur_pt); cur_pt.clear();
+        prev_seq.swap(cur_seq); cur_seq.clear();
+    }
+    void report() {
+        if (!frames) return;
+        const double f = (double)frames;
+        const double d = draws ? (double)draws : 1.0;
+        printf("[passreuse] per frame (%.0f frames): draws %.0f | static-buf %.0f (%.1f%%) | repeat-static %.0f (%.1f%%) | runs>=4: %.1f covering %.0f draws (%.1f%%) | exact-seq %.0f (%.1f%%) | repeat-pipe+tex %.0f (%.1f%%) | flushes fbo=%.1f hud=%.1f sc=%.1f other=%.1f | blits resolve=%.1f cube=%.1f 2d=%.1f pres=%.1f\n",
+               f, draws / f, static_buf / f, 100.0 * static_buf / d, rep_static / f, 100.0 * rep_static / d,
+               runs_ge4 / f, draws_in_runs_ge4 / f, 100.0 * draws_in_runs_ge4 / d, rep_seq / f, 100.0 * rep_seq / d,
+               rep_pt / f, 100.0 * rep_pt / d,
+               flushes_fbo / f, flushes_hud / f, flushes_sc / f, flushes_other / f,
+               g_pr_blits[0] / f, g_pr_blits[1] / f, g_pr_blits[2] / f, g_pr_blits[3] / f);
+        frames = draws = static_buf = rep_static = rep_pt = rep_seq = runs_ge4 = draws_in_runs_ge4 = 0;
+        flushes_fbo = flushes_hud = flushes_sc = flushes_other = 0;
+        memset(g_pr_blits, 0, sizeof(g_pr_blits));
+    }
+} g_pr;
 void flush_pass(u32 why) {
     if (g_pass.cmds.empty() || g_pass.flushing) return;
+    if (g_pass_reuse) g_pr.on_flush(why);
     static const bool spike_log = getenv("F1CE_SPIKE_LOG") != nullptr;
     const double t0 = spike_log ? emscripten_get_now() : 0.0;
     g_pass.flushing = true;
     g_pass.f_flushes++;
     g_pass.f_cmds += (u32)g_pass.cmds.size();
     g_pass.f_idx_b += (u32)g_pass.idx.size();
-    g_pass.f_vtx_b += (u32)g_pass.vtx.size() * 4u;
+    g_pass.f_vtx_b += (u32)(g_pass.vtx.size() + g_pull.stream.size()) * 4u;
     g_pass.f_ubo_b += (u32)g_pass.ubo.size();
     if (why == 0) g_pass.f_bt_fbo++;
     else if (why == 8) g_pass.f_bt_hud++;
     else if (why == 9) g_pass.f_bt_sc++;
     g_pass.f_why[why < 8u ? why : 0u]++;
+    g_flush_why_win[why < 10u ? why : 0u]++;
+    g_flush_cmds_win += g_pass.cmds.size();
     const u32 slot = g_pass.pool_slot;
     g_pass.pool_slot = (g_pass.pool_slot + 1u) & (PassBatch::POOL - 1u);
     const GLuint pass_ibo = g_pass.ibo_pool[slot];
@@ -3074,6 +2578,12 @@ void flush_pass(u32 why) {
         bind_copy_write(pass_ibo);
         glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)g_pass.idx.size(), g_pass.idx.data(), GL_STREAM_DRAW);
         WEB_UP(idx, g_pass.idx.size());
+    }
+    const u32 stream_base = g_pull.data.size() / 4;
+    if (!g_pull.stream.empty()) {
+        g_pull.write(stream_base, g_pull.stream.size() / 4, g_pull.stream.data());
+        WEB_UP(vtx, g_pull.stream.size() * 4);
+        g_pass.f_vtx_pass++;
     }
     if (!g_pass.vtx.empty()) {
         bind_vbo(pass_vbo);
@@ -3095,9 +2605,12 @@ void flush_pass(u32 why) {
     u32 nondef_const = 0;
     u32 cur_ubo_d = ~0u, cur_ubo_p = ~0u, cur_tu_off = ~0u;
     Program* cur_tu_p = nullptr;
+    const PassCmd* md_prev = nullptr;
     for (const PassCmd& cmd : g_pass.cmds) {
-        if (cmd.kind == PassCmd::CMD_ZPASS_OPEN) { glBeginQuery(ZPASS_QUERY_TARGET, cmd.query); continue; }
-        if (cmd.kind == PassCmd::CMD_ZPASS_CLOSE) { glEndQuery(ZPASS_QUERY_TARGET); continue; }
+        if (cmd.kind == PassCmd::CMD_ZPASS_OPEN) { glBeginQuery(ZPASS_QUERY_TARGET, cmd.query); md_prev = nullptr; continue; }
+        if (cmd.kind == PassCmd::CMD_ZPASS_CLOSE) { glEndQuery(ZPASS_QUERY_TARGET); md_prev = nullptr; continue; }
+        if (g_md_census) { md_census_step(md_prev, cmd); md_prev = &cmd; }
+        if (g_pass_reuse) g_pr.step(cmd, g_tgt_class);
         Program* p = cmd.p;
         if (g_cur_prog != p->prog) { glUseProgram(p->prog); g_cur_prog = p->prog; }
         if (cmd.ubo_d_off != cur_ubo_d) {
@@ -3153,13 +2666,28 @@ void flush_pass(u32 why) {
             }
             if (touched) active_unit(0);
         }
-        GLuint want_buf[16];
-        for (u32 m = cmd.active; m; ) {
-            const u32 i = (u32)__builtin_ctz(m); m &= m - 1;
-            want_buf[i] = (cmd.vtx_is_pass_mask >> i & 1) ? pass_vbo : cmd.attr_buf[i];
+        if (g_vpull) {
+            // Zero selects the normal attribute (disabled arrays supply constant values).
+            GLint bases[16] = {};
+            if (cmd.pull) for (u32 m = cmd.active; m; m &= m - 1) {
+                const u32 i = __builtin_ctz(m);
+                bases[i] = 1 + cmd.attr_off[i] / 16 + ((cmd.vtx_is_pass_mask >> i & 1) ? stream_base : 0);
+            }
+            pull_bases(*p, bases);
         }
-        const GLuint want_ibo = cmd.idx_is_pass ? pass_ibo : cmd.static_ibo;
-        bind_web_vao_or_fallback(cmd.active, cmd.can_vao, want_buf, cmd.attr_off, want_ibo);
+        if (cmd.pull) {
+            g_pull.bind(cmd.idx_is_pass ? pass_ibo : cmd.static_ibo);
+        } else if (cmd.pass_vao) {
+            bind_pass_vao(slot, cmd.active, pass_vbo, pass_ibo);
+        } else {
+            GLuint want_buf[16];
+            for (u32 m = cmd.active; m; ) {
+                const u32 i = (u32)__builtin_ctz(m); m &= m - 1;
+                want_buf[i] = (cmd.vtx_is_pass_mask >> i & 1) ? pass_vbo : cmd.attr_buf[i];
+            }
+            const GLuint want_ibo = cmd.idx_is_pass ? pass_ibo : cmd.static_ibo;
+            bind_web_vao_or_fallback(cmd.active, cmd.can_vao, want_buf, cmd.attr_off, want_ibo);
+        }
         if (nondef_const & ~cmd.const_attr_mask & ~cmd.active) {
             for (u32 m = nondef_const & ~cmd.const_attr_mask & ~cmd.active; m; ) {
                 const u32 i = (u32)__builtin_ctz(m); m &= m - 1;
@@ -3194,18 +2722,19 @@ void flush_pass(u32 why) {
     }
     g_pass.idx.clear();
     g_pass.vtx.clear();
+    g_pull.stream.clear();
     g_pass.ubo.clear();
     g_pass.floats.clear();
     g_pass.cmds.clear();
     g_pass.last_ubo_d = ~0u;
     g_pass.last_ubo_p = ~0u;
     g_pass.last_tex_u_off = ~0u;
+    g_pass.last_fc_off = ~0u;
+    g_pass.last_fc_count = 0;
     g_pass.flushing = false;
     if (spike_log) g_pass.f_flush_ms += emscripten_get_now() - t0;
 }
-#endif
 
-#ifdef __EMSCRIPTEN__
 // Evaluates the 32x1 per-car track lighting LUT pass (prog vh=89a4047e177c3652 / fh=577a52af41813319) directly on CPU.
 // The game draws 32 GL_POINTS sampling a static 2048x2048 DXT1 track lightmap in guest memory into a 32x1 main-memory
 // render target; doing it via WebGL2 + glGetBufferSubData stalls Chromium's GPU-process IPC 29-60 ms per call even
@@ -3359,62 +2888,68 @@ bool try_cpu_lighting_lut(Surface* target, const Program* p, bool indexed) {
     g_draws++;
     return true;
 }
-#endif
 
 void draw(bool indexed) {
     if (rsx::g_report_want.load(std::memory_order_relaxed)) zpass_service();   // the game waits for a report
+    if (zpass_draw_noop()) return;   // zero color/depth/stencil writes with no active GL occlusion query
+    if (reg(0x0194) == CTX_LOCAL && cube_face_skipped(g_cube_faces, reg(0x0210), g_frame)) return;
     u64 t0 = draw_prof_usec();
     if (g_no_state_cache) { g_tgt_valid = g_state_valid = false; g_cur_prog = 0; }
-    Surface* target = bind_target();
-    if (!target || cube_face_skipped(g_cube_faces, target->offset, g_frame)) return;
     static std::vector<float> fp_consts;   // Reuse the render thread's scratch storage between draws.
-    // 256x256 depth-tested targets are dynamic reflection cubemap faces, not critical UI/LUT/exposure passes:
-    // linking them synchronously froze iOS for 15.4 s across 70 draws (2026-12-06 iPhone telemetry).
-    // (width/height are the targets' register sizes: F1CE_CUBE_RES scales the textures, the faces stay 256x256; a face
-    // already sampled as a cube map is recognised at any size)
-    const bool is_cube_face = target->width == target->height && (reg(0x0A74) & 1) &&
-                              (target->width == 256 || g_cube_faces.count(target->offset));
-    // Critical passes (CPU readback, small exposure/bloom/LUT passes, and depthless/unblended fullscreen post-process
-    // or UI/menu passes) always link synchronously so advancing menus or hitting a new post-process variant mid-race
-    // never drops a composite pass and flashes the viewport black. 3D scene & cubemap passes compile asynchronously.
-    const bool critical_pass = !is_cube_face && ((target->main_ea != 0) ||
-                                                 (target->width <= 320 || target->height <= 320) ||
+    // Run the CPU 1-row lighting LUT path before bind_target() so it never triggers a zero-draw FBO switch.
+    if (reg(0x0194) == CTX_MAIN) {
+        const u32 lw = reg(0x0200) >> 16, lh = reg(0x0204) >> 16;
+        if (lh == 1 && lw > 0 && lw <= 64) {
+            Surface* ls = get_surface(reg(0x0210) | MAIN_SURFACE_KEY, lw, lh, reg(0x0208));
+            ls->main_ea = io_offset_to_ea(reg(0x0210));
+            ls->pitch = reg(0x020C) & 0xFFFF;
+            if (Program* lp = get_program(fp_consts, true); lp && try_cpu_lighting_lut(ls, lp, indexed)) return;
+        }
+    }
+    // Resolve program readiness and hoist MSAA resolves for actually-sampled units BEFORE bind_target() so:
+    // (1) draws whose program is still linking never trigger an empty FBO switch, and
+    // (2) draws sampling a dirty MSAA surface (e.g. 3050/794/3213) never bind new_target -> resolve_ms -> rebind new_target.
+    const u32 dst_ctx = reg(0x0194), dst_off = reg(0x0210);
+    const u32 dw = reg(0x0200) >> 16, dh = reg(0x0204) >> 16;
+    if (!dw || !dh || (dst_ctx != CTX_LOCAL && dst_ctx != CTX_MAIN)) return;
+    const bool dst_main = dst_ctx == CTX_MAIN;
+    const bool is_cube_face = !dst_main && dw == dh && (reg(0x0A74) & 1) && (dw == 256 || g_cube_faces.count(dst_off));
+    const bool critical_pass = !is_cube_face && (dst_main ||
+                                                 (dw <= 320 || dh <= 320) ||
                                                  (!(reg(0x0A74) & 1) &&
                                                   (!(reg(0x0310) & 1) || g_last_frame_draws.load(std::memory_order_relaxed) < 800)));
-#ifdef __EMSCRIPTEN__
     static const bool spike_log_p = getenv("F1CE_SPIKE_LOG") != nullptr;
     const double tp0 = spike_log_p ? emscripten_get_now() : 0.0;
-#endif
     Program* p = get_program(fp_consts, critical_pass);
-#ifdef __EMSCRIPTEN__
-    if (p && target->main_ea && target->height == 1 && try_cpu_lighting_lut(target, p, indexed)) {
-        if (spike_log_p) g_pass.f_prog_ms += emscripten_get_now() - tp0;
-        return;
-    }
+    if (p && p->scene != g_frame_scene) { p->scene = g_frame_scene; db_record_tag(p->vh, p->fh, g_frame_scene); }   // (prelink by scene)
     const bool ready = p && p->prog && (!p->linking || program_linked(*p, critical_pass));
     if (spike_log_p) g_pass.f_prog_ms += emscripten_get_now() - tp0;
     if (!ready) return;
-#else
-    if (p->job) {
-        if (!p->job->done) return;   // still compiling
-        if (g_bin_loads_frame != g_frame) { g_bin_loads_frame = g_frame; g_bin_loads = 0; }
-        if (g_bin_loads >= 2) return;   // ~10 ms per binary load: at most two per frame
-        g_bin_loads++;
-        GLint ok = 0;
-        if (!p->job->bin.empty()) {
-            glProgramBinary(p->prog, p->job->format, p->job->bin.data(), (GLsizei)p->job->bin.size());
-            glGetProgramiv(p->prog, GL_LINK_STATUS, &ok);
+    if (!g_ms_surfaces.empty() && p->tex_used) {
+        for (u32 moff : g_ms_surfaces) {
+            auto mit = g_surfaces.find(moff);
+            if (mit == g_surfaces.end() || !mit->second.ms_dirty) continue;
+            const u32 doff = mit->second.ms_depth_offset;
+            for (u32 tm = p->tex_used; tm; ) {
+                const u32 u = (u32)__builtin_ctz(tm);
+                tm &= tm - 1;
+                if (!(reg(0x1A0C + u * 0x20) & 0x80000000) || (reg(0x1A04 + u * 0x20) & 4)) continue;
+                const u32 toff = reg(0x1A00 + u * 0x20);
+                if (toff == moff || (doff && toff == doff)) {
+                    resolve_ms(mit->second);
+                    break;
+                }
+            }
         }
-        if (!ok) LOG_E("GL link error: %s", p->job->log.c_str());
-        p->job.reset();
-        setup_program(*p);
     }
-#endif
+    Surface* target = bind_target();
+    if (!target || cube_face_skipped(g_cube_faces, target->offset, g_frame)) return;
+    color_writes(target, reg(0x0324) != 0);
+    if (target->main_ea && target->height == 1 && try_cpu_lighting_lut(target, p, indexed)) return;
     static const int dump_prog = getenv("F1CE_DUMP_ON_PROG") ? atoi(getenv("F1CE_DUMP_ON_PROG")) : -1;
     static u64 dumped_frame = ~0ull;
     const bool dump_now = (int)p->prog == dump_prog && g_frame % 300 == 0 && dumped_frame != g_frame;
     static const long long trace_frame = getenv("F1CE_TRACE_FRAME") ? atoll(getenv("F1CE_TRACE_FRAME")) : -1;
-#ifdef __EMSCRIPTEN__
     const bool batching = pass_batch_on() && g_vc_ubo && p->compact_vc && !dump_now && !trace_on(trace_frame) && !g_no_state_cache;
     PassCmd bcmd;
     if (batching) {
@@ -3423,9 +2958,6 @@ void draw(bool indexed) {
         flush_pass(7);
         if (g_cur_prog != p->prog) { glUseProgram(p->prog); g_cur_prog = p->prog; }
     }
-#else
-    if (g_cur_prog != p->prog) { glUseProgram(p->prog); g_cur_prog = p->prog; }
-#endif
     {   // debug: F1CE_FC_LOG=<fp offset hex> logs that program's first constants every 30 frames
         static const u32 fc_fp = getenv("F1CE_FC_LOG") ? (u32)strtoul(getenv("F1CE_FC_LOG"), nullptr, 16) : ~0u;
         static u64 last = ~0ull;
@@ -3482,7 +3014,6 @@ void draw(bool indexed) {
                   fp_consts[44], fp_consts[45], fp_consts[46], fp_consts[48], fp_consts[49], fp_consts[50], fp_consts[52],
                   fp_consts[56], fp_consts[57], fp_consts[58]);
     }
-#ifdef __EMSCRIPTEN__
     if (batching) {
         // VP UBO and FP constants are committed atomically after all potentially-flushing texture/vertex work.
     } else if (g_vc_ubo) {
@@ -3504,7 +3035,6 @@ void draw(bool indexed) {
             }
         }
     } else
-#endif
     if (p->loc_c >= 0 && p->c_ver != vp_ver) {
         u32 lo = 468, hi = 0;
         for (u32 k = 0; k < 468; k++)
@@ -3512,24 +3042,17 @@ void draw(bool indexed) {
         if (lo <= hi) { glUniform4fv(p->loc_c + (GLint)lo, (GLsizei)(hi - lo + 1), vp_consts + lo * 4); WEB_UP(c, (hi - lo + 1) * 16); }
         p->c_ver = vp_ver;
     }
-#ifdef __EMSCRIPTEN__
     if (!batching)
-#endif
     if (p->loc_fc >= 0 && (g_no_state_cache || p->u_fc.size() != fp_consts.size() ||
                            memcmp(p->u_fc.data(), fp_consts.data(), fp_consts.size() * 4) != 0)) {
         glUniform4fv(p->loc_fc, (GLsizei)(fp_consts.size() / 4), fp_consts.data());
         p->u_fc = fp_consts;
     }
     const bool encode = srgb_output();
-#ifdef __EMSCRIPTEN__
     constexpr bool fb_encode = false;
     // WebGL2 lacks GL_FRAMEBUFFER_SRGB; shader-side sRGB encoding before ONE/ONE additive bloom/glare passes inflates
     // small linear values (0.15 -> 0.42) and clips bright sky/cars to pure white (#ffffff).
     const bool additive_blend = (reg(0x0310) & 1) && ((reg(0x0314) & 0xFFFF) == 1) && ((reg(0x0318) & 0xFFFF) == 1);
-#else
-    static const bool fb_encode = getenv("F1CE_SRGB_FB") != nullptr;
-    constexpr bool additive_blend = false;
-#endif
     {
         const float scale[4] = {regf(0x0A20), regf(0x0A24), regf(0x0A28), regf(0x0A2C)};
         const float offset[4] = {regf(0x0A30), regf(0x0A34), regf(0x0A38), regf(0x0A3C)};
@@ -3542,7 +3065,6 @@ void draw(bool indexed) {
         const float fog[4] = {mode, regf(0x08D0), regf(0x08D4), 0};
         const float res[2] = {target->scale_x, target->scale_y};
         const float ui = (target->scale_x != 1 || target->scale_y != 1) && !(reg(0x0A74) & 1) ? 1.0f : 0.0f;   // (see sample_unit: no depth test)
-#ifdef __EMSCRIPTEN__
         if (g_vc_ubo) {
             float st[24];
             memcpy(st + 0, scale, 16);
@@ -3576,19 +3098,9 @@ void draw(bool indexed) {
             uniform_cached(p->loc_res_scale, p->u_res, res, glUniform2fv, 1);
             if (p->loc_ui_clamp >= 0 && p->u_ui != ui) { p->u_ui = ui; glUniform1fv(p->loc_ui_clamp, 1, &p->u_ui); }
         }
-#else
-        uniform_cached(p->loc_scale, p->u_scale, scale, glUniform4fv, 1);
-        uniform_cached(p->loc_offset, p->u_offset, offset, glUniform4fv, 1);
-        uniform_cached(p->loc_surface, p->u_surface, surface, glUniform4fv, 1);
-        uniform_cached(p->loc_alpha, p->u_alpha, alpha, glUniform4fv, 1);
-        uniform_cached(p->loc_fog, p->u_fog, fog, glUniform4fv, 1);
-        uniform_cached(p->loc_res_scale, p->u_res, res, glUniform2fv, 1);
-        if (p->loc_ui_clamp >= 0 && p->u_ui != ui) { p->u_ui = ui; glUniform1fv(p->loc_ui_clamp, 1, &p->u_ui); }
-#endif
     }
     u64 ta0 = draw_prof_usec();
     g_prof.t_pre += ta0 - t1;
-#ifdef __EMSCRIPTEN__
     if (batching) {
         const u32 cur[13] = {reg(0x0310), reg(0x0314), reg(0x0318), reg(0x0320), reg(0x031C), reg(0x0A74), reg(0x0A6C),
                              reg(0x0A70), reg(0x0324), reg(0x183C), reg(0x1830), reg(0x1834), reg(0x1D88) & 0x1000};
@@ -3596,17 +3108,12 @@ void draw(bool indexed) {
     } else {
         apply_state();
     }
-#else
-    apply_state();
-#endif
     g_prof.t_apply += draw_prof_usec() - ta0;
 
     // textures
     u64 tu0 = draw_prof_usec();   // (the whole unit loop: a clock read per unit cost ~1 ms per frame)
     float flips[16] = {}, depth_funcs[16] = {}, tex_scale[32], remaps[16];
-#ifdef __EMSCRIPTEN__
     float lod_bias[16] = {};
-#endif
     if (p->tex_used) {
     if (p->loc_remap >= 0) std::fill(remaps, remaps + 16, (float)0xaae4);
     if (p->loc_tex_scale >= 0) std::fill(tex_scale, tex_scale + 32, 1.0f);
@@ -3630,7 +3137,6 @@ void draw(bool indexed) {
         }
         if ((reg(0x1A04 + u * 0x20) & 4) && !no_cube) {   // cube map: the program declares a samplerCube here
             if (!(p->tex_used >> u & 1)) continue;   // left enabled while the cube's own faces are rendered: see rsx_vk.cpp
-#ifdef __EMSCRIPTEN__
             if (!batching) active_unit(u);
             GLuint ct = cube_texture(u);
             if (batching) {
@@ -3641,11 +3147,6 @@ void draw(bool indexed) {
                 glBindTexture(GL_TEXTURE_CUBE_MAP, ct);
                 g_bound_cube[u] = ct;
             }
-#else
-            active_unit(u);
-            GLuint ct = cube_texture(u);
-            if (g_bound_cube[u] != ct) { glBindTexture(GL_TEXTURE_CUBE_MAP, ct); g_bound_cube[u] = ct; }
-#endif
             remaps[u] = (float)((reg(0x1A10 + u * 0x20) & 0xFFFF) | (conv << 16));
             continue;
         }
@@ -3654,20 +3155,17 @@ void draw(bool indexed) {
         // per-unit memo: a frame binds the same textures with the same registers thousands of times, and each
         // lookup went through the surface, depth and texture maps (and the wrap / filter maps below)
         struct UnitMemo { u32 r[7]; u64 frame = ~0ull; u32 epoch = 0, pver = ~0u, tex_epoch = 0; GLuint t = 0; bool surf = false; int dfunc = 0; u8 stable = 0; };
-        static UnitMemo memo[16][64];
+        static UnitMemo memo[16][512];
         static const bool no_memo = getenv("F1CE_TEX_NOMEMO") != nullptr;   // debug
         const u32 ur[7] = {reg(0x1A00 + u * 0x20), reg(0x1A04 + u * 0x20), reg(0x1A08 + u * 0x20), reg(0x1A0C + u * 0x20),
                            reg(0x1A14 + u * 0x20), reg(0x1A18 + u * 0x20), reg(0x1840 + u * 4)};
-        UnitMemo& um = memo[u][((ur[0] >> 7) ^ (ur[0] >> 15)) & 63];
-#ifdef __EMSCRIPTEN__
-        const bool is_linear = ((ur[1] >> 8) & 0x20) != 0;
+        UnitMemo& um = memo[u][mix64((u64)ur[0] ^ ((u64)ur[1] << 32)) & 511];
+        const u32 ufmt = (ur[1] >> 8) & 0xFF, ubase = ufmt & ~0x60u;
+        const bool is_linear = (ufmt & 0x20) != 0 && !(ubase == 0x86 || ubase == 0x87 || ubase == 0x88);   // (DXT: see upload_texture)
         const bool is_main = (ur[1] & 3) == 2;
         const bool static_hit = !is_linear && !is_main && um.stable >= 4 && um.tex_epoch == g_tex_evict_epoch && !um.surf && um.dfunc == 0
                                 && ((g_frame + u + (ur[0] >> 8)) & 15) != 0;
         bool memo_hit = !no_memo && (um.frame == g_frame || static_hit) && um.epoch == g_surf_epoch && memcmp(um.r, ur, sizeof(ur)) == 0;
-#else
-        bool memo_hit = !no_memo && um.frame == g_frame && um.epoch == g_surf_epoch && memcmp(um.r, ur, sizeof(ur)) == 0;
-#endif
         GLuint t;
         if (memo_hit) g_prof.memo_hits++; else g_prof.memo_miss++;
         if (memo_hit) {
@@ -3679,14 +3177,12 @@ void draw(bool indexed) {
             t = upload_texture(u, &from_surface, &depth_func);
             // not kept when a depth and a colour surface share the offset (the newer one is chosen per draw)
             bool ambiguous = depth_func == 9 || (from_surface && (depth_func == 0 || depth_func == 12) && g_depths.count(ur[0]));
-            const bool same_static = !(((ur[1] >> 8) & 0x20) || (ur[1] & 3) == 2) && !ambiguous && !from_surface && depth_func == 0 && g_tex_upload_seq == seq0 && um.t == t && memcmp(um.r, ur, sizeof(ur)) == 0;
+            const bool same_static = !is_linear && !is_main && !ambiguous && !from_surface && depth_func == 0 && g_tex_upload_seq == seq0 && um.t == t && memcmp(um.r, ur, sizeof(ur)) == 0;
             memcpy(um.r, ur, sizeof(ur));
             um.frame = ambiguous ? ~0ull : g_frame;
             um.epoch = g_surf_epoch;
-#ifdef __EMSCRIPTEN__
             um.tex_epoch = g_tex_evict_epoch;
             um.stable = same_static ? (u8)std::min<int>(um.stable + 1, 8) : (u8)0;
-#endif
             um.pver = ~0u;
             um.t = t; um.surf = from_surface; um.dfunc = depth_func;
         }
@@ -3724,22 +3220,18 @@ void draw(bool indexed) {
                   depth_func ? "DEPTH" : from_surface ? "surface" : "memory", depth_func, reg(0x1A08 + u * 0x20),
                   reg(0x1A0C + u * 0x20), reg(0x1A14 + u * 0x20), reg(0x1A10 + u * 0x20));
         // redundant state is skipped: the unit's binding and each texture's wrap modes are remembered
-#ifdef __EMSCRIPTEN__
         if (batching) {
             bcmd.tex_mask |= 1u << u;
             bcmd.tex[u] = t;
         } else
-#endif
         if (g_bound_tex[u] != t) { active_unit(u); bind_tex2d(t); }
         static const bool no_texfilter = getenv("F1CE_NO_TEXFILTER") != nullptr;   // debug
-#ifdef __EMSCRIPTEN__
         if (!t) continue;
         static const int tf_mask = getenv("F1CE_TF_MASK") ? atoi(getenv("F1CE_TF_MASK")) : 15;
         if (!from_surface && !no_texfilter && (tf_mask & 1)) {
             const s32 bias = (s32)(reg(0x1A14 + u * 0x20) << 19) >> 19;
             lod_bias[u] = bias / 256.0f;
         }
-#endif
         {   // debug: F1CE_DUMP_TEX_PROG=<prog> saves the textures of that program's draws in the traced frame;
             // F1CE_DUMP_TEX_HASH=<fp hash>[,<fp hash>...] the same by fragment program hash (GL names change between runs)
             static const int dump_prog = getenv("F1CE_DUMP_TEX_PROG") ? atoi(getenv("F1CE_DUMP_TEX_PROG")) : -1;
@@ -3754,22 +3246,13 @@ void draw(bool indexed) {
             if (dump) {
                 active_unit(u);
                 GLint tw = 0, th = 0;
-#ifdef __EMSCRIPTEN__
                 if (auto it = g_texture_sizes.find(t); it != g_texture_sizes.end()) {
                     tw = it->second.first;
                     th = it->second.second;
                 }
-#else
-                glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
-                glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
-#endif
                 if (tw > 0 && th > 0 && tw <= 4096 && th <= 4096) {
                     std::vector<u32> px((size_t)tw * th);
-#ifdef __EMSCRIPTEN__
                     if (read_texture_bgra(t, tw, th, px.data()))
-#else
-                    glGetTexImage(GL_TEXTURE_2D, 0, GL_BGRA, GL_UNSIGNED_BYTE, px.data());
-#endif
                     {
                         char name[96];
                         snprintf(name, sizeof(name), "frame_t%u_%08x_%05llu_%dx%d.argb", u, reg(0x1A00 + u * 0x20),
@@ -3788,9 +3271,7 @@ void draw(bool indexed) {
         const bool need_wrap = !tps.wrap_set || tps.addr != addr;
         const bool need_filter = !no_texfilter && !from_surface && (!tps.filter_set || tps.filter != fs);
         if (need_wrap || need_filter) {
-#ifdef __EMSCRIPTEN__
             if (batching && (tps.wrap_set || tps.filter_set)) flush_pass(1);
-#endif
             active_unit(u);   // only switch unit / touch GL when parameters on texture t actually change
             bind_tex2d(t);
             if (need_wrap) {
@@ -3801,19 +3282,10 @@ void draw(bool indexed) {
             }
             if (need_filter) {
                 u32 filt = (u32)(fs >> 32), ctl0 = (u32)fs;
-#ifndef __EMSCRIPTEN__
-                s32 bias = (s32)(filt << 19) >> 19;
-                static const int tf_mask = getenv("F1CE_TF_MASK") ? atoi(getenv("F1CE_TF_MASK")) : 15;   // debug bisect
-                if (tf_mask & 1) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, bias / 256.0f);
-#endif
                 if (tf_mask & 2) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, ((ctl0 >> 19) & 0xFFF) / 256.0f);
                 if (tf_mask & 2) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD, ((ctl0 >> 7) & 0xFFF) / 256.0f);
-#ifdef __EMSCRIPTEN__
                 if ((tf_mask & 4) && g_max_anisotropy >= 1)
                     glTexParameterf(GL_TEXTURE_2D, 0x84FE /*GL_TEXTURE_MAX_ANISOTROPY_EXT*/, std::min(g_max_anisotropy, tex_anisotropy(ctl0, filt)));
-#else
-                if (tf_mask & 4) glTexParameterf(GL_TEXTURE_2D, 0x84FE /*GL_TEXTURE_MAX_ANISOTROPY*/, tex_anisotropy(ctl0, filt));
-#endif
                 static const GLenum min_modes[8] = {GL_LINEAR_MIPMAP_LINEAR, GL_NEAREST, GL_LINEAR, GL_NEAREST_MIPMAP_NEAREST,
                                                     GL_LINEAR_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_LINEAR_MIPMAP_LINEAR,
                                                     GL_LINEAR_MIPMAP_LINEAR};
@@ -3834,7 +3306,6 @@ void draw(bool indexed) {
         }
         um.pver = tps.seq;
     }
-#ifdef __EMSCRIPTEN__
     if (!batching) {
         uniform_cached(p->loc_lod_bias, p->u_lod_bias, lod_bias, glUniform1fv, 16);
         uniform_cached(p->loc_flip, p->u_flip, flips, glUniform1fv, 16);
@@ -3842,12 +3313,6 @@ void draw(bool indexed) {
         uniform_cached(p->loc_depth, p->u_depth, depth_funcs, glUniform1fv, 16);
         uniform_cached(p->loc_remap, p->u_remap, remaps, glUniform1fv, 16);
     }
-#else
-    uniform_cached(p->loc_flip, p->u_flip, flips, glUniform1fv, 16);
-    uniform_cached(p->loc_tex_scale, p->u_tex_scale, tex_scale, glUniform2fv, 16);
-    uniform_cached(p->loc_depth, p->u_depth, depth_funcs, glUniform1fv, 16);
-    uniform_cached(p->loc_remap, p->u_remap, remaps, glUniform1fv, 16);
-#endif
     }   // if (p->tex_used)
     g_prof.t_upload += draw_prof_usec() - tu0;
     static const bool skip_vtex = getenv("F1CE_SKIP_VTEX") != nullptr;   // debug: drop draws that use vertex textures
@@ -3857,21 +3322,15 @@ void draw(bool indexed) {
     if (p->uses_vtex) {
         for (u32 u = 0; u < 4; u++) {   // vertex textures (TXL in vertex programs) on GL units 16..19
             if (!(reg(0x090C + u * 0x20) & 0x80000000)) continue;
-#ifdef __EMSCRIPTEN__
             if (batching) {
                 bcmd.vtex_mask |= 1u << u;
                 bcmd.tex[16 + u] = upload_vertex_texture(u);
                 continue;
             }
-#endif
             active_unit(16 + u);
             bind_tex2d(upload_vertex_texture(u));
         }
-#ifdef __EMSCRIPTEN__
         if (!batching) active_unit(0);
-#else
-        active_unit(0);
-#endif
     }
 
     u64 t2 = draw_prof_usec();
@@ -3882,50 +3341,25 @@ void draw(bool indexed) {
     GLenum mode = modes[g_prim];
     u64 ti0 = draw_prof_usec();
     DrawGeom geom;
-#ifdef __EMSCRIPTEN__
-    if (!gather_indices<true>(indexed, geom)) return;
-#else
     if (!gather_indices(indexed, geom)) return;
-#endif
     const u32 min_v = geom.min_v, max_v = geom.max_v, idx_count = geom.idx_count;
     const GLintptr idx_offset = (GLintptr)geom.idx_offset;
     u32 nverts = max_v - min_v + 1;
     g_prof.t_index += draw_prof_usec() - ti0;
 
-#ifndef __EMSCRIPTEN__
-    u32 vtx_shift = 0;
-#endif
-#ifdef __EMSCRIPTEN__
     bool used_cached_vao = false;
     bool idx_u16 = geom.u16;
     u32 const_attr_mask = 0;
     float const_attr_vals[16][4];
-#endif
     u32 input_mask = reg(0x1FF0);
-#ifndef __EMSCRIPTEN__
-    if (g_vtx_gpu) {
-        int va[64];
-        setup_attrs_gpu(min_v, max_v, va);
-        if (p->loc_va >= 0 && (g_no_state_cache || memcmp(p->u_va, va, sizeof(va)) != 0)) {
-            u64 tb = draw_prof_usec();
-            memcpy(p->u_va, va, sizeof(va));
-            glUniform4iv(p->loc_va, 16, va);
-            g_prof.t_bind += draw_prof_usec() - tb;
-            g_prof.binds++;
-        }
-    } else
-#endif
     {
     // Attribute array state of the single VAO. Unchanged attributes cost no GL calls.
     GLuint* attr_buf = g_attr_buf;
     GLuint want_buf[16];
     GLintptr want_off[16];
-#ifdef __EMSCRIPTEN__
     u32 deferred_vtx_mask = 0;
-#else
-    memcpy(want_buf, attr_buf, sizeof(want_buf));
-    memcpy(want_off, g_attr_off, sizeof(want_off));
-#endif
+    RegionEntry* regions[16] = {};
+    u32 pull_mask = 0;
     struct Memo { u64 key, h; };
     Memo memo[16];
     u32 nmemo = 0;
@@ -3984,29 +3418,13 @@ void draw(bool indexed) {
             }
         }
     }
-#ifdef __EMSCRIPTEN__
     for (u32 am = input_mask & 0xFFFFu; am; ) {
         const u32 i = (u32)__builtin_ctz(am);
         am &= am - 1;
         u32 fmt = reg(0x1740 + i * 4);
         u32 size = (fmt >> 4) & 0xF;
         if (!size) continue;
-#else
-    for (u32 i = 0; i < 16; i++) {
-        u32 fmt = reg(0x1740 + i * 4);
-        u32 size = (fmt >> 4) & 0xF;
-        if (!size || !(input_mask & (1u << i))) {
-            if (g_attr_on[i] || !g_attr_default[i]) {
-                glDisableVertexAttribArray(i);
-                glVertexAttrib4f(i, 0, 0, 0, 1);
-                g_attr_on[i] = false;
-                g_attr_default[i] = true;
-            }
-            continue;
-        }
-#endif
         u32 stride = (fmt >> 8) & 0xFF;
-#ifdef __EMSCRIPTEN__
         // Constant vertex attribute (stride == 0): bind via glVertexAttrib4fv with array disabled instead of
         // duplicating nverts * 16 bytes into a VBO (0 bytes uploaded, zero VtxEntry churn, keeps can_vao intact).
         if (batching && !stride) {
@@ -4014,7 +3432,6 @@ void draw(bool indexed) {
             const_attr_mask |= 1u << i;
             continue;
         }
-#endif
         // converted vertex data is cached per (source range, format, vertex range); a content hash of the raw
         // bytes detects changes, so static geometry is converted once instead of every draw
         u32 off = reg(0x1680 + i * 4);
@@ -4038,7 +3455,10 @@ void draw(bool indexed) {
         if (cacheable && stride && freq <= 1 && !no_regions) {
             u64 key = mix64(((u64)base_ea << 32) ^ (fmt & 0xFFFF)) ^ 0x5bd1e995ull;
             RegionEntry& re = vtx_ptrcache ? g_regions_ptr.get(g_regions, key) : g_regions[key];
-            if (re.base_ea != base_ea || re.fmt != (fmt & 0xFFFF)) re = RegionEntry{re.buf, base_ea, fmt & 0xFFFF};
+            if (re.base_ea != base_ea || re.fmt != (fmt & 0xFFFF)) {
+                re.release_pull();
+                re = RegionEntry{re.buf, base_ea, fmt & 0xFFFF};
+            }
             re.last_frame = g_frame;
             auto raw_hash = [&](u32 first, u32 count, u32 step = 8) {
                 u32 span_ea = (count >= 2 ? cluster_base[i] : base_ea) + first * stride, span_n = count * stride;
@@ -4048,29 +3468,29 @@ void draw(bool indexed) {
                 u64 h = hash_range(gmem(span_ea), span_n, step);
                 g_prof.t_hash += draw_prof_usec() - th;
                 g_prof.hashed += step > 8 ? (span_n / step) * 8 : span_n;
+                if (g_gl_profile) { auto& vh = g_vtx_hash_win[((u64)base_ea << 32) | (fmt & 0xFFFF)]; vh.bytes += step > 8 ? (span_n / step) * 8 : span_n; vh.n++; vh.w = span_n; vh.h |= (u32)(re.count * stride <= 16384 && g_frame - re.last_change < 60 ? 1 : 0) | (re.checked_frame == g_frame ? 2 : 0) | (re.partial ? 4 : 0) | (g_frame - re.last_change <= 120 ? 8 : 0) | (re.sentinel == 0 ? 16 : 0) | (step > 8 ? 32 : 0) | (re.grown ? 64 : 0); vh.fmt = 1; }
                 if (nmemo < 16) memo[nmemo++] = {memo_key, h};
                 return h;
             };
             auto upload = [&](GLuint target, u32 first, u32 count, GLenum usage) {
                 u64 tc = draw_prof_usec();
-#ifdef __EMSCRIPTEN__
-                g_vtx_scratch.resize((size_t)count * 4);
-                convert_attr(i, first, count, g_vtx_scratch.data());
-                bind_vbo(target);
-                glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(g_vtx_scratch.size() * 4), g_vtx_scratch.data(), usage);
-                WEB_UP(vtx, g_vtx_scratch.size() * 4);
-#else
-                std::vector<float> data((size_t)count * 4);
-                convert_attr(i, first, count, data.data());
-                glBindBuffer(GL_ARRAY_BUFFER, target);
-                glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(data.size() * 4), data.data(), usage);
-                WEB_UP(vtx, data.size() * 4);
-#endif
+                float* dst = g_vpull && target == re.buf ? re.pull_storage() : nullptr;
+                if (dst) {
+                    convert_attr(i, first, count, dst);
+                    g_pull.write(re.pull_base, count, dst);
+                    re.vbo_stale = true;
+                } else {
+                    g_vtx_scratch.resize((size_t)count * 4);
+                    convert_attr(i, first, count, g_vtx_scratch.data());
+                    bind_vbo(target);
+                    glBufferData(GL_ARRAY_BUFFER, count * 16, g_vtx_scratch.data(), usage);
+                    if (target == re.buf) re.vbo_stale = false;
+                }
+                WEB_UP(vtx, count * 16);
                 g_prof.t_conv += draw_prof_usec() - tc;
                 g_prof.conv_verts += count;
             };
             bool covers = re.buf && min_v >= re.first && max_v < re.first + re.count;
-#ifdef __EMSCRIPTEN__
             if (batching && re.dyn_until >= g_frame) {
                 deferred_vtx_mask |= 1u << i;
                 buf = g_vbo[i];
@@ -4079,7 +3499,6 @@ void draw(bool indexed) {
                 re.sentinel = 0;
                 g_prof.conv_changed += nverts;
             } else
-#endif
             if (covers) {
                 // Checked at the first draw of every frame (and every draw for small recently-changed regions).
                 // Large regions static for >120 frames use a 256-byte sparse sentinel each frame + full check every 16
@@ -4088,7 +3507,7 @@ void draw(bool indexed) {
                 const bool small = re.count * stride <= 16384 && g_frame - re.last_change < 60;
                 bool streamed_dyn = false;
                 if (small || re.checked_frame != g_frame) {
-                    const bool try_sparse = !small && !re.partial && re.count * stride > 16384 && g_frame - re.last_change > 120 && re.sentinel != 0;
+                    const bool try_sparse = !small && !re.partial && re.count * stride > kRegionSentinelMin && g_frame - re.last_change > 120 && re.sentinel != 0;
                     const bool full_due = !try_sparse || (((g_frame + (re.base_ea >> 8)) & 15) == 0);
                     u64 sent = try_sparse ? raw_hash(re.first, re.count, 256) : 0;
                     if (full_due || sent != re.sentinel) {
@@ -4097,7 +3516,7 @@ void draw(bool indexed) {
                             if (try_sparse && sent == re.sentinel) re.partial = true;
                             re.changes = (g_frame - re.last_change <= 8) ? (u8)std::min<int>(re.changes + 1, 255) : (u8)1;
                             re.last_change = g_frame;
-#ifdef __EMSCRIPTEN__
+                            re.grown = false;
                             if (batching && re.changes >= 2 && nverts <= 16384) {
                                 re.dyn_until = g_frame + 120;
                                 re.hash = 0;
@@ -4108,19 +3527,14 @@ void draw(bool indexed) {
                                 streamed_dyn = true;
                             } else {
                                 if (batching) flush_pass(3);
+                                g_rg_win[4]++; g_rg_win[5] += re.count;
                                 upload(re.buf, re.first, re.count, GL_DYNAMIC_DRAW);
                                 g_pass.f_vtx_rmod++;
                                 re.hash = h;
-                                re.sentinel = raw_hash(re.first, re.count, 256);
+                                re.sentinel = (re.count * stride > kRegionSentinelMin) ? raw_hash(re.first, re.count, 256) : 0;
                                 g_prof.conv_changed += re.count;
                             }
-#else
-                            upload(re.buf, re.first, re.count, GL_DYNAMIC_DRAW);
-                            re.hash = h;
-                            re.sentinel = raw_hash(re.first, re.count, 256);
-                            g_prof.conv_changed += re.count;
-#endif
-                        } else if (re.sentinel == 0 && re.count * stride > 16384) {
+                        } else if (re.sentinel == 0 && re.count * stride > kRegionSentinelMin) {
                             re.sentinel = raw_hash(re.first, re.count, 256);
                         }
                     }
@@ -4137,29 +3551,29 @@ void draw(bool indexed) {
                 glGenBuffers(1, &re.buf);
                 re.first = min_v; re.count = nverts;
                 re.hash = raw_hash(re.first, re.count);
-                re.sentinel = (re.count * stride > 16384) ? raw_hash(re.first, re.count, 256) : 0;
+                re.sentinel = (re.count * stride > kRegionSentinelMin) ? raw_hash(re.first, re.count, 256) : 0;
                 upload(re.buf, re.first, re.count, GL_DYNAMIC_DRAW);
-#ifdef __EMSCRIPTEN__
                 g_pass.f_vtx_rnew++;
-#endif
                 re.checked_frame = g_frame; re.last_change = g_frame;
                 buf = re.buf;
                 g_prof.conv_new += nverts;
             } else if (re.buf) {
                 // grow to the union when the ranges are close, else re-center on this draw's range
                 u32 nf = std::min(re.first, min_v), ne = std::max(re.first + re.count, max_v + 1);
-                if (ne - nf > 4 * std::max(re.count, nverts) + 4096) { nf = min_v; ne = max_v + 1; }
+                const bool recenter = ne - nf > 4 * std::max(re.count, nverts) + 4096;
+                if (recenter) { nf = min_v; ne = max_v + 1; }
+                g_rg_win[recenter ? 0 : 2]++; g_rg_win[recenter ? 1 : 3] += ne - nf;
                 re.first = nf; re.count = ne - nf;
                 re.hash = raw_hash(re.first, re.count);
-                re.sentinel = (re.count * stride > 16384) ? raw_hash(re.first, re.count, 256) : 0;
-#ifdef __EMSCRIPTEN__
+                re.sentinel = (re.count * stride > kRegionSentinelMin) ? raw_hash(re.first, re.count, 256) : 0;
                 if (batching) flush_pass(3);
-#endif
                 upload(re.buf, re.first, re.count, GL_DYNAMIC_DRAW);
-#ifdef __EMSCRIPTEN__
                 g_pass.f_vtx_rmod++;
-#endif
-                re.checked_frame = g_frame; re.last_change = g_frame;
+                // a grow re-reads the union but is no content change: stamping last_change here put every grown region
+                // (13-17 per frame, mostly LOD ranges of re-created car/track meshes) back on per-draw full hashing for
+                // 60 frames and off the sentinel for 120 (2.5-3 MB of the 3.3-3.6 MB of region data hashed per frame)
+                re.checked_frame = g_frame; re.grown = true;
+                if (recenter) re.last_change = g_frame;
                 buf = re.buf;
                 want_off[i] = (GLintptr)(min_v - re.first) * 16;
                 g_prof.conv_new += re.count;
@@ -4168,48 +3582,35 @@ void draw(bool indexed) {
                 if (re.seen_frame != g_frame) {
                     if (re.seen_frame != 0) {
                         re.changes = (g_frame - re.seen_frame <= 8) ? (u8)std::min<int>(re.changes + 1, 255) : (u8)1;
-#ifdef __EMSCRIPTEN__
                         if (batching && re.changes >= 2 && nverts <= 16384) re.dyn_until = g_frame + 120;
-#endif
                     }
                     re.first = min_v; re.count = nverts;
                     re.hash = raw_hash(min_v, nverts);
                     re.seen_frame = g_frame;
                 }
-                ptrdiff_t roff;
-                if (u8* rp = ring_alloc(nverts * 16, &roff)) {
-                    u64 tc = draw_prof_usec();
-                    convert_attr(i, min_v, nverts, (float*)rp);
-                    g_prof.t_conv += draw_prof_usec() - tc;
-                    g_prof.conv_verts += nverts;
-                    buf = g_ring.buf;
-                    want_off[i] = roff;
+                g_rg_win[6]++; g_rg_win[7] += nverts;
+                if (batching) {
+                    deferred_vtx_mask |= 1u << i;
+                    buf = g_vbo[i];
                 } else {
-#ifdef __EMSCRIPTEN__
-                    if (batching) {
-                        deferred_vtx_mask |= 1u << i;
-                        buf = g_vbo[i];
-                    } else
-#endif
-                    {
-                        upload(g_vbo[i], min_v, nverts, GL_STREAM_DRAW);
-                        buf = g_vbo[i];
-                    }
+                    upload(g_vbo[i], min_v, nverts, GL_STREAM_DRAW);
+                    buf = g_vbo[i];
                 }
                 g_prof.conv_new += nverts;
             }
+            if (re.pull_size && buf == re.buf) {
+                regions[i] = &re;
+                pull_mask |= 1u << i;
+            }
             fresh = false;
         } else if (cacheable) {
-#ifdef __EMSCRIPTEN__
             // Tiny instanced/dynamic quads (<= 64 verts) coalesce straight into pass_vbo; larger static instanced
             // meshes (e.g. grandstand crowd billboards) stay cached in ve.buf (0 bytes/frame once cached).
             if (batching && nverts <= 64) {
                 streamed = true;
             } else
-#endif
             {
             u64 key = mix64(((u64)src << 32) ^ nverts) ^ mix64(((u64)min_v << 32) ^ (fmt & 0xFFFF) ^ ((u64)freq << 16) ^ ((u64)modulo << 31));
-#ifdef __EMSCRIPTEN__
             VtxEntry* vep = nullptr;
             if (batching) {
                 if (vtx_ptrcache) {
@@ -4235,6 +3636,7 @@ void draw(bool indexed) {
                     g_prof.t_hash += draw_prof_usec() - th;
                     if (nmemo < 16) memo[nmemo++] = {memo_key, h};
                     g_prof.hashed += span_n;
+                    if (g_gl_profile) { auto& vh = g_vtx_hash_win[((u64)span_ea << 32) | (fmt & 0xFFFF)]; vh.bytes += span_n; vh.n++; vh.w = span_n; vh.fmt = 2; }
                 }
                 VtxProbation& pr = g_vtx_prob[key & (kVtxProbSlots - 1)];
                 if (pr.key == key && pr.nverts == nverts && pr.hash == h) {
@@ -4258,18 +3660,12 @@ void draw(bool indexed) {
             }
             if (!streamed) {
             VtxEntry& ve = vep ? *vep : (vtx_ptrcache ? g_vtx_cache_ptr.get(g_vtx_cache, key) : g_vtx_cache[key]);
-#else
-            {
-            VtxEntry& ve = vtx_ptrcache ? g_vtx_cache_ptr.get(g_vtx_cache, key) : g_vtx_cache[key];
-#endif
-#ifdef __EMSCRIPTEN__
             if (batching && ve.dyn_until >= g_frame && ve.id_src == src && ve.id_fmt == (fmt & 0xFFFF) && ve.id_min == min_v &&
                 ve.id_freq == freq && ve.id_mod == modulo) {
                 ve.last_frame = g_frame;
                 streamed = true;
                 g_prof.conv_changed += nverts;
             } else
-#endif
             {
             if (ve.buf && (ve.id_src != src || ve.id_fmt != (fmt & 0xFFFF) || ve.id_min != min_v || ve.id_freq != freq ||
                            ve.id_mod != modulo)) {   // another draw with a colliding key: convert afresh
@@ -4306,11 +3702,7 @@ void draw(bool indexed) {
             // data seen for the first time (most dynamic data lives at a new ring-buffer address every frame, and
             // frustum-culled crowd ranges shift every few frames at 300 km/h) is streamed into pass_vbo; on web it gets
             // its own GL buffer only after surviving 8 distinct frames unchanged (prevents 100-230 glGenBuffers/frame).
-#ifdef __EMSCRIPTEN__
             constexpr u8 kMinStableFrames = 8;
-#else
-            constexpr u8 kMinStableFrames = 1;
-#endif
             if (!ve.buf) {
                 if (ve.seen_frame && ve.seen_frame != g_frame && ve.hash == h && ve.nverts == nverts) {
                     if (ve.stable_hits < 255) ve.stable_hits++;
@@ -4328,7 +3720,6 @@ void draw(bool indexed) {
                 ve_existed = ve.buf != 0;
                 same_size = ve.buf && ve.nverts == nverts;
                 fresh = !same_size || ve.hash != h;
-#ifdef __EMSCRIPTEN__
                 if (batching && ve_existed && fresh) {
                     ve.changes = (g_frame - ve.last_change <= 8) ? (u8)std::min<int>(ve.changes + 1, 255) : (u8)1;
                     ve.last_change = g_frame;
@@ -4339,7 +3730,6 @@ void draw(bool indexed) {
                         g_prof.conv_changed += nverts;
                     }
                 }
-#endif
                 if (!streamed) {
                     if (!ve.buf) glGenBuffers(1, &ve.buf);
                     buf = ve.buf;
@@ -4354,21 +3744,9 @@ void draw(bool indexed) {
             }
             }
         }
-        ptrdiff_t roff;
-        u8* rp = fresh && (streamed || !cacheable) && stride ? ring_alloc(nverts * 16, &roff) : nullptr;
-        if (rp) {
-            (cacheable ? g_prof.conv_verts : g_prof.conv_inst) += nverts;
-            u64 tc = draw_prof_usec();
-            convert_attr(i, min_v, nverts, (float*)rp);
-            g_prof.t_conv += draw_prof_usec() - tc;
-            buf = g_ring.buf;
-            want_off[i] = roff;
-            fresh = false;
-        }
         if (fresh) {
             (cacheable ? g_prof.conv_verts : g_prof.conv_inst) += nverts;
             u64 tc = draw_prof_usec();
-#ifdef __EMSCRIPTEN__
             if (batching && (streamed || !cacheable)) {
                 deferred_vtx_mask |= 1u << i;
                 buf = g_vbo[i];
@@ -4385,41 +3763,65 @@ void draw(bool indexed) {
                 WEB_UP(vtx, sz);
                 g_pass.f_vtx_ve++;
             }
-#else
-            std::vector<float> data((size_t)nverts * 4);
-            if (stride) convert_attr(i, min_v, nverts, data.data());
-            else for (u32 v = 0; v < nverts; v++) fetch_attr(i, 0, &data[(size_t)v * 4]);
-            glBindBuffer(GL_ARRAY_BUFFER, buf);
-            // same size as the buffer's current store (dynamic data rewritten in place): no reallocation
-            GLsizeiptr sz = (GLsizeiptr)(data.size() * 4);
-            static const bool no_subdata = getenv("F1CE_VTX_NOSUBDATA") != nullptr;   // debug
-            if (cacheable && !streamed && same_size && !no_subdata) glBufferSubData(GL_ARRAY_BUFFER, 0, sz, data.data());
-            else glBufferData(GL_ARRAY_BUFFER, sz, data.data(), cacheable && !streamed ? GL_STATIC_DRAW : GL_STREAM_DRAW);
-            WEB_UP(vtx, sz);
-#endif
             g_prof.t_conv += draw_prof_usec() - tc;
         }
         want_buf[i] = buf;
         active |= 1u << i;
-#ifndef __EMSCRIPTEN__
-        if (!g_attr_on[i]) {
-            glEnableVertexAttribArray(i);
-            g_attr_on[i] = true;
-        }
-#endif
     }
-#ifdef __EMSCRIPTEN__
     // All potentially-flushing texture/cached-VBO uploads for this draw are finished; now commit streamed vertex/index/UBO data into g_pass.
-    if (batching && deferred_vtx_mask) {
+    // An indexed draw whose every attribute is streamed goes interleaved (AoS) into the pass VBO, aligned to a whole
+    // vertex (base_v) so attribute j sits at byte j*16 of a popcount(active)*16 stride; its indices carry base_v. The
+    // layout then depends only on the attribute mask and one g_pass_vaos entry serves every such draw of the pass.
+    // Cached non-region buffers (e.g. frequency-divided crowd meshes) keep the VAO path.
+    // convert_attr already expands frequency-divided streams to one float4 per vertex.
+    bcmd.pull = g_vpull && batching && active && (pull_mask | deferred_vtx_mask) == active &&
+                g_pull.stream.size() / 4 + (u64)nverts * __builtin_popcount(deferred_vtx_mask) <= PullArena::max_stream;
+    for (u32 m = pull_mask; m; m &= m - 1) {
+        const u32 i = __builtin_ctz(m);
+        if (bcmd.pull) want_off[i] += regions[i]->pull_base * 16;
+        else regions[i]->ensure_vbo();
+    }
+    const bool pass_aos = !bcmd.pull && batching && active != 0 && deferred_vtx_mask == active && geom.stream != nullptr;
+    u32 base_v = 0;
+    if (pass_aos) {
+        u64 tc = draw_prof_usec();
+        const u32 k = (u32)__builtin_popcount(active);
+        const size_t stride_f = (size_t)k * 4;
+        const size_t voff = (g_pass.vtx.size() + stride_f - 1) / stride_f * stride_f;
+        base_v = (u32)(voff / stride_f);
+        g_pass.vtx.resize(voff + (size_t)nverts * stride_f);
+        u32 j = 0;
+        for (u32 dm = active; dm; ++j) {
+            const u32 i = (u32)__builtin_ctz(dm);
+            dm &= dm - 1;
+            const u32 stride = (reg(0x1740 + i * 4) >> 8) & 0xFF;
+            float* dst = g_pass.vtx.data() + voff + (size_t)j * 4;
+            if (k == 1) {
+                if (stride) convert_attr(i, min_v, nverts, dst);
+                else for (u32 v = 0; v < nverts; v++) fetch_attr(i, 0, dst + (size_t)v * 4);
+            } else {
+                g_vtx_scratch.resize((size_t)nverts * 4);
+                float* src = g_vtx_scratch.data();
+                if (stride) convert_attr(i, min_v, nverts, src);
+                else for (u32 v = 0; v < nverts; v++) fetch_attr(i, 0, src + (size_t)v * 4);
+                for (u32 v = 0; v < nverts; v++) memcpy(dst + (size_t)v * stride_f, src + (size_t)v * 4, 16);
+            }
+            want_off[i] = (GLintptr)j * 16;
+        }
+        bcmd.vtx_is_pass_mask = active;
+        bcmd.pass_vao = true;
+        g_prof.t_conv += draw_prof_usec() - tc;
+    } else if (batching && deferred_vtx_mask) {
         u64 tc = draw_prof_usec();
         for (u32 dm = deferred_vtx_mask; dm; ) {
             const u32 i = (u32)__builtin_ctz(dm);
             dm &= dm - 1;
             const u32 stride = (reg(0x1740 + i * 4) >> 8) & 0xFF;
-            const size_t voff = g_pass.vtx.size();
-            g_pass.vtx.resize(voff + (size_t)nverts * 4);
-            if (stride) convert_attr(i, min_v, nverts, g_pass.vtx.data() + voff);
-            else for (u32 v = 0; v < nverts; v++) fetch_attr(i, 0, g_pass.vtx.data() + voff + (size_t)v * 4);
+            auto& stream = bcmd.pull ? g_pull.stream : g_pass.vtx;
+            const size_t voff = stream.size();
+            stream.resize(voff + (size_t)nverts * 4);
+            if (stride) convert_attr(i, min_v, nverts, stream.data() + voff);
+            else for (u32 v = 0; v < nverts; v++) fetch_attr(i, 0, stream.data() + voff + (size_t)v * 4);
             want_off[i] = (GLintptr)(voff * 4);
             bcmd.vtx_is_pass_mask |= 1u << i;
         }
@@ -4433,7 +3835,7 @@ void draw(bool indexed) {
     // regions (covers: max_v < first + count); the restart marker is kept.
     if (geom.stream) {
         u32 idx_base = min_v;
-        if (active && reg_attrs == active && reg_same && reg_first < min_v) {
+        if (!bcmd.pull && !pass_aos && active && reg_attrs == active && reg_same && reg_first < min_v) {
             const u32 d = min_v - reg_first;
             idx_base = reg_first;
             for (u32 k = 0; k < idx_count; k++)
@@ -4443,7 +3845,7 @@ void draw(bool indexed) {
                 want_off[i] = 0;
             }
         }
-        const bool use_u16 = (max_v - idx_base) < 0xFFFFu;
+        const bool use_u16 = (max_v - idx_base + base_v) < 0xFFFFu;
         idx_u16 = use_u16;
         if (batching) {
             const size_t align_off = (g_pass.idx.size() + 3u) & ~size_t(3u);
@@ -4451,7 +3853,10 @@ void draw(bool indexed) {
             g_pass.idx.resize(align_off + bytes);
             if (use_u16) {
                 u16* dst = reinterpret_cast<u16*>(g_pass.idx.data() + align_off);
-                for (u32 k = 0; k < idx_count; k++) dst[k] = geom.stream[k] == 0xFFFFFFFFu ? 0xFFFFu : (u16)geom.stream[k];
+                for (u32 k = 0; k < idx_count; k++) dst[k] = geom.stream[k] == 0xFFFFFFFFu ? 0xFFFFu : (u16)(geom.stream[k] + base_v);
+            } else if (base_v) {
+                u32* dst = reinterpret_cast<u32*>(g_pass.idx.data() + align_off);
+                for (u32 k = 0; k < idx_count; k++) dst[k] = geom.stream[k] == 0xFFFFFFFFu ? 0xFFFFFFFFu : geom.stream[k] + base_v;
             } else {
                 memcpy(g_pass.idx.data() + align_off, geom.stream, bytes);
             }
@@ -4467,8 +3872,8 @@ void draw(bool indexed) {
     if (can_vao) {
         for (u32 m = active; m; ) {
             u32 i = (u32)__builtin_ctz(m); m &= m - 1;
-            // Streamed ring-buffer offsets advance monotonically every draw: caching them had 0% hit rate and evicted static VAOs.
-            if (want_buf[i] == g_vbo[i] || want_buf[i] == g_ring.buf) { can_vao = false; break; }
+            // Streamed per-draw VBOs change every draw: caching them had 0% hit rate and evicted static VAOs.
+            if (want_buf[i] == g_vbo[i]) { can_vao = false; break; }
         }
     }
     if (batching) {
@@ -4485,31 +3890,6 @@ void draw(bool indexed) {
         bind_web_vao_or_fallback(active, can_vao, want_buf, want_off, ibo);
         used_cached_vao = true;
     }
-#else
-    // the offsets' common part goes into the base vertex (vtx_shift records): a mesh whose attributes share their
-    // region start keeps the same bindings across its draws, and glBindVertexBuffers (~1.6 us per call in the AMD
-    // driver, called on almost every draw while the offsets moved with each draw's first vertex) is skipped
-    vtx_shift = ~0u;
-    for (u32 i = 0; i < 16; i++)
-        if (active >> i & 1) vtx_shift = std::min(vtx_shift, (u32)(want_off[i] / 16));
-    if (vtx_shift == ~0u) vtx_shift = 0;
-    for (u32 i = 0; i < 16; i++)
-        if (active >> i & 1) want_off[i] -= (GLintptr)vtx_shift * 16;
-    {
-        u32 lo = 16, hi = 0;
-        for (u32 i = 0; i < 16; i++)
-            if (want_buf[i] != attr_buf[i] || want_off[i] != g_attr_off[i]) { lo = std::min(lo, i); hi = i; }
-        if (lo <= hi) {
-            static const GLsizei strides[16] = {16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16};
-            u64 tb = draw_prof_usec();
-            glBindVertexBuffers(lo, (GLsizei)(hi - lo + 1), want_buf + lo, want_off + lo, strides);
-            g_prof.t_bind += draw_prof_usec() - tb;
-            g_prof.binds++;
-            memcpy(attr_buf + lo, want_buf + lo, (hi - lo + 1) * sizeof(GLuint));
-            memcpy(g_attr_off + lo, want_off + lo, (hi - lo + 1) * sizeof(GLintptr));
-        }
-    }
-#endif
     }   // CPU attribute path
     if (first_of_prog) {
         LOG_I("rsx draw diag: prim=%u verts=%u..%u idx=%zu mask=%x vp_scale=%f,%f,%f off=%f,%f,%f surf=%ux%u blend=%x depth=%x cmask=%08x",
@@ -4536,14 +3916,6 @@ void draw(bool indexed) {
     g_prof.vertices += t3 - t2;
     g_prof.draws++;
     g_prof.verts += nverts;
-#ifndef __EMSCRIPTEN__
-    static bool restart_on = false;
-    if (!restart_on) {
-        glEnable(GL_PRIMITIVE_RESTART);
-        glPrimitiveRestartIndex(0xFFFFFFFFu);
-        restart_on = true;
-    }
-#endif
     // debug: F1CE_DUMP_ON_PROG=<prog> dumps unit 0's surface before and the target after that program's first
     // draw of every 300th frame (frame_s<off>_in / _out)
     if (dump_now) {
@@ -4565,19 +3937,11 @@ void draw(bool indexed) {
     srgb_write(fb_encode && encode);
     static const bool no_a2c = getenv("F1CE_NO_A2C") && atoi(getenv("F1CE_NO_A2C")) != 0;
     const bool want_a2c = !no_a2c && target->ms_active && (reg(0x1D7C) & 0x11) == 0x11;
-#ifdef __EMSCRIPTEN__
     if (!batching && (int)want_a2c != g_a2c) {
         if (want_a2c) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         else glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         g_a2c = (int)want_a2c;
     }
-#else
-    if ((int)want_a2c != g_a2c) {
-        if (want_a2c) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-        else glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-        g_a2c = (int)want_a2c;
-    }
-#endif
     {   // debug: F1CE_RSX_DRAW_STALL=<frame>:<us per draw>:<frames> slows every draw (a renderer stuck in a long list)
         static const char* ds = getenv("F1CE_RSX_DRAW_STALL");
         static const u64 ds_frame = ds ? strtoull(ds, nullptr, 10) : 0;
@@ -4588,7 +3952,6 @@ void draw(bool indexed) {
     }
     u64 tdr = draw_prof_usec();
     if (!gfx_skip_program(p->fh, reg(0x0310) & 1)) {
-#ifdef __EMSCRIPTEN__
         if (batching) {
             if (g_vcd_dirty || g_pass.last_ubo_d == ~0u) {
                 const u32 off = (u32)g_pass.ubo.size();
@@ -4610,9 +3973,17 @@ void draw(bool indexed) {
             bcmd.ubo_d_off = g_pass.last_ubo_d;
             bcmd.ubo_p_off = g_pass.last_ubo_p;
             if (p->loc_fc >= 0 && !fp_consts.empty()) {
-                bcmd.fc_off = (u32)g_pass.floats.size();
-                bcmd.fc_count = (u32)fp_consts.size();
-                g_pass.floats.insert(g_pass.floats.end(), fp_consts.begin(), fp_consts.end());
+                const u32 n = (u32)fp_consts.size();
+                if (g_pass.last_fc_off != ~0u && g_pass.last_fc_count == n &&
+                    memcmp(g_pass.floats.data() + g_pass.last_fc_off, fp_consts.data(), (size_t)n * 4) == 0) {
+                    bcmd.fc_off = g_pass.last_fc_off;   // unchanged constants: share the previous draw's copy
+                } else {
+                    bcmd.fc_off = (u32)g_pass.floats.size();
+                    g_pass.floats.insert(g_pass.floats.end(), fp_consts.begin(), fp_consts.end());
+                    g_pass.last_fc_off = bcmd.fc_off;
+                    g_pass.last_fc_count = n;
+                }
+                bcmd.fc_count = n;
             }
             if (const_attr_mask) {
                 bcmd.const_attr_mask = const_attr_mask;
@@ -4657,18 +4028,18 @@ void draw(bool indexed) {
             }
         } else {
             ++g_web_perf.draws;
+            if (g_vpull) {
+                const GLint zero[16] = {};
+                pull_bases(*p, zero);
+            }
             if (!used_cached_vao) bind_ibo(idx_offset ? (GLuint)idx_offset : g_ibo);   // (streamed lists are uploaded through COPY_WRITE)
             glDrawElements(mode, (GLsizei)idx_count, idx_u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, nullptr);
         }
-#else
-        glDrawElementsBaseVertex(mode, (GLsizei)idx_count, GL_UNSIGNED_INT, (const void*)idx_offset, g_vtx_gpu ? 0 : (GLint)vtx_shift - (GLint)min_v);
-#endif
     }
-    if (g_idx_rebind) { glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_iheap.buf); g_idx_rebind = false; }
     g_prof.t_draw += draw_prof_usec() - tdr;
     if (target->main_ea) target->wb_dirty = true;
     g_write_seq++;
-    if (reg(0x0324)) target->write_seq = g_write_seq;   // colour mask
+    if (reg(0x0324)) { target->write_seq = g_write_seq; target->clean_clear = false; }   // colour mask
     if (target->ms_active) target->ms_dirty = true;
     if (reg(0x0324) && target->width == target->height) g_square_write_seq = g_write_seq;
     if (g_cur_depth && (reg(0x0A74) & 1) && (reg(0x0A70) & 1)) g_cur_depth->write_seq = g_write_seq;   // depth test + mask
@@ -4769,24 +4140,33 @@ void draw(bool indexed) {
         }
     }
     g_draws++;
-#ifndef __EMSCRIPTEN__
-    if (first_of_prog) {
-        GLenum err = glGetError();
-        u8 px[4] = {};
-        srgb_write(false);
-        glReadPixels((GLint)target->width / 2, (GLint)target->height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        LOG_I("   after draw: glError=%x centre pixel rgba=%u,%u,%u,%u (mode %x, %zu indices)", err, px[0], px[1], px[2], px[3],
-              mode, (size_t)idx_count);
-    }
-#endif
 }
 
 void clear(u32 mask) {
+    if (reg(0x0194) == CTX_LOCAL) {
+        const u32 off = reg(0x0210);
+        if (cube_face_skipped(g_cube_faces, off, g_frame)) return;
+        // Skip redundant colour-only clears of a surface already uniformly cleared to the exact same colour
+        // (eliminates 3x/frame zero-draw clears of 192x192 targets that split the 1080p 4x MSAA main pass).
+        if ((mask & 0xF0) && !(mask & 3)) {
+            const u32 cw = reg(0x0200) >> 16, ch = reg(0x0204) >> 16;
+            const bool want_ms = ((reg(0x0208) >> 12) & 0xF) && !msaa_off();
+            auto it = g_surfaces.find(off);
+            if (it != g_surfaces.end()) {
+                Surface& cs = it->second;
+                if (cs.tex && !cs.main_ea && !cs.stale && cs.width == cw && cs.height == ch &&
+                    cs.clean_clear && cs.clean_ms == want_ms && cs.clean_color == reg(0x1D90)) {
+                    g_write_seq++;
+                    cs.write_seq = g_write_seq;
+                    return;
+                }
+            }
+        }
+    }
     Surface* s = bind_target();
     if (!s || cube_face_skipped(g_cube_faces, s->offset, g_frame)) return;
-#ifdef __EMSCRIPTEN__
+    color_writes(s, mask & 0xF0);
     flush_pass(5);
-#endif
     if (s->ms_active) s->ms_dirty = true;
     static const long long trace_frame = getenv("F1CE_TRACE_FRAME") ? atoll(getenv("F1CE_TRACE_FRAME")) : -1;
     if (trace_on(trace_frame))
@@ -4801,11 +4181,7 @@ void clear(u32 mask) {
     if (mask & 1) {
         glDepthMask(GL_TRUE);
         u32 z = reg(0x1D8C);
-#ifdef __EMSCRIPTEN__
         glClearDepthf((z >> 8) / 16777215.0f);
-#else
-        glClearDepth((z >> 8) / 16777215.0);
-#endif
         bits |= GL_DEPTH_BUFFER_BIT;
     }
     if (mask & 2) {
@@ -4815,6 +4191,17 @@ void clear(u32 mask) {
     srgb_write(false);
     glClear(bits);
     if (s->main_ea) s->wb_dirty = true;
+    if (mask & 0xF0) {
+        const u32 sx = reg(0x08C0) & 0xFFFF, sw = reg(0x08C0) >> 16, sy = reg(0x08C4) & 0xFFFF, sh = reg(0x08C4) >> 16;
+        const bool full_rect = !(sw && sh && sw < 4096 && sh < 4096) || (sx == 0 && sy == 0 && sw >= s->width && sh >= s->height);
+        if ((mask & 0xF0) == 0xF0 && full_rect && !s->main_ea) {
+            s->clean_clear = true;
+            s->clean_ms = s->ms_active;
+            s->clean_color = reg(0x1D90);
+        } else if (!s->clean_clear || s->clean_ms != s->ms_active || s->clean_color != reg(0x1D90)) {
+            s->clean_clear = false;
+        }
+    }
     g_write_seq++;
     if (mask & 0xF0) s->write_seq = g_write_seq;
     if ((mask & 0xF0) && s->width == s->height) g_square_write_seq = g_write_seq;
@@ -4831,6 +4218,137 @@ void init() {
     // GL objects are created lazily on the RSX thread (first method call)
 }
 
+// Diagnostic only: wrapping the context changes timing, so count calls separately from FPS.
+EM_JS(void, gl_count_install, (), {
+    var gl = GLctx, proto = Object.getPrototypeOf(gl), counts = {};
+    Object.getOwnPropertyNames(proto).forEach(function(k) {
+        var d = Object.getOwnPropertyDescriptor(proto, k);
+        if (k === 'constructor' || typeof d.value !== 'function') return;
+        gl[k] = function() {
+            counts[k] = (counts[k] | 0) + 1;
+            return d.value.apply(gl, arguments);
+        };
+    });
+    gl.fceCounts = function(n) {
+        var total = 0;
+        var rows = Object.keys(counts).sort(function(a,b) { return counts[b] - counts[a]; }).map(function(k) {
+            total += counts[k];
+            return k + ' ' + Math.round(counts[k] / n);
+        });
+        console.log('[glcount] per frame ' + n + ' flips total ' + Math.round(total/n) + ' | ' + rows.join(', '));
+        counts = {};
+    };
+});
+EM_JS(void, gl_count_report, (int flips), { GLctx.fceCounts(flips); });
+bool g_gl_count = false;
+// F1CE_PIPEKEY=1: how many distinct render-pipeline keys (program, blend, colour mask, vertex format, target, topology)
+// the renderer uses per frame, which component multiplies them, and how many misses an LRU cache of N entries would
+// take: Chrome's ANGLE-Metal pays ~20 us per pipeline-cache miss (tools/glbench.mjs: cliff near 100-128 keys).
+EM_JS(void, gl_pk_install, (), {
+    var g = GLctx; if (!g || g.__pk) return; g.__pk = 1;
+    var ids = new Map(), nid = 0;
+    function idOf(o) { if (o === null || o === undefined) return 0; var v = ids.get(o); if (v === undefined) { v = ++nid; ids.set(o, v); } return v; }
+    var prog = null, blendOn = 0, a2cOn = 0, bf = '1,0,1,0', be = '32774,32774', cm = '1111', vaoCur = null, fbo = null;
+    var vaos = new Map(), texCur = {}, rbCur = null, texFmt = new Map(), rbFmt = new Map(), fboInfo = new Map(), actUnit = 33984;
+    function cur() { var v = vaos.get(vaoCur); if (!v) { v = { a: {}, e: {} }; vaos.set(vaoCur, v); } return v; }
+    function getFbo(f) { var x = fboInfo.get(f); if (!x) { x = { col: 'none', dep: 'none', db: 'c0' }; fboInfo.set(f, x); } return x; }
+    function wrap(name, fn) { var o = g[name]; if (!o) return; g[name] = function() { fn.apply(null, arguments); return o.apply(g, arguments); }; }
+    wrap('useProgram', function(p) { prog = p; });
+    wrap('enable', function(c) { if (c === 3042) blendOn = 1; else if (c === 32926) a2cOn = 1; });
+    wrap('disable', function(c) { if (c === 3042) blendOn = 0; else if (c === 32926) a2cOn = 0; });
+    wrap('blendFunc', function(s, d) { bf = s + ',' + d + ',' + s + ',' + d; });
+    wrap('blendFuncSeparate', function(a, b, c, d) { bf = a + ',' + b + ',' + c + ',' + d; });
+    wrap('blendEquation', function(m) { be = m + ',' + m; });
+    wrap('blendEquationSeparate', function(a, b) { be = a + ',' + b; });
+    wrap('colorMask', function(r, gg, b, a) { cm = (r ? 1 : 0) + "" + (gg ? 1 : 0) + (b ? 1 : 0) + (a ? 1 : 0); });
+    wrap('bindVertexArray', function(v) { vaoCur = v; });
+    wrap('activeTexture', function(u) { actUnit = u; });
+    wrap('bindTexture', function(t, o) { texCur[actUnit + ':' + t] = o; });
+    wrap('texImage2D', function(t, lvl, fmt) { var base = (t >= 34069 && t <= 34074) ? 34067 : t; var o = texCur[actUnit + ':' + base]; if (o && lvl === 0) texFmt.set(o, fmt + ':1'); });
+    wrap('texStorage2D', function(t, lvls, fmt) { var o = texCur[actUnit + ':' + t]; if (o) texFmt.set(o, fmt + ':1'); });
+    wrap('bindRenderbuffer', function(t, o) { rbCur = o; });
+    wrap('renderbufferStorage', function(t, fmt) { if (rbCur) rbFmt.set(rbCur, fmt + ':1'); });
+    wrap('renderbufferStorageMultisample', function(t, smp, fmt) { if (rbCur) rbFmt.set(rbCur, fmt + ':' + smp); });
+    wrap('framebufferTexture2D', function(t, att, tt, tex) { if ((t === 36160 || t === 36009) && fbo) { var x = getFbo(fbo), sig = tex ? (texFmt.get(tex) || 'tex') : 'none'; if (att === 36064) x.col = sig; else if (att === 33306 || att === 36096) x.dep = sig; } });
+    wrap('framebufferRenderbuffer', function(t, att, rt, rb) { if ((t === 36160 || t === 36009) && fbo) { var x = getFbo(fbo), sig = rb ? (rbFmt.get(rb) || 'rb') : 'none'; if (att === 36064) x.col = sig; else if (att === 33306 || att === 36096) x.dep = sig; } });
+    wrap('drawBuffers', function(bufs) { if (fbo) { var x = getFbo(fbo); x.db = (bufs && bufs.length && bufs[0] === 0) ? 'none' : 'c0'; } });
+    var vsig = new Map(), nvap = 0;
+    wrap('vertexAttribPointer', function(i, size, type, norm, stride, off) { cur().a[i] = size + ',' + type + ',' + (norm ? 1 : 0) + ',' + stride; nvap++; var sg = 'size' + size + ' type' + type + (norm ? ' norm' : "") + ' stride' + stride + ' off%4=' + (off % 4) + ' off%16=' + (off % 16); vsig.set(sg, (vsig.get(sg) || 0) + 1); });
+    wrap('enableVertexAttribArray', function(i) { cur().e[i] = 1; });
+    wrap('disableVertexAttribArray', function(i) { delete cur().e[i]; });
+    wrap('bindFramebuffer', function(t, f) { if (t === 36160 || t === 36009) fbo = f; });
+    var caps = [32, 64, 100, 128, 256, 512], lru = caps.map(function() { return new Map(); });
+    // Real ANGLE Metal HashingMRUCache: kMaxPipelines=128, batch-trims kGCLimit=32 oldest entries when full.
+    var mtlMru = new Map();
+    var fr = null, tot = null, frames = 0;
+    function fresh() { return { draws: 0, keys: new Set(), mtlKeys: new Set(), mtlTgts: new Set(), progs: new Set(), vfm: new Set(), vfmNS: new Set(), bm: new Set(), noVS: new Set(), noBM: new Set(), noFbo: new Set(), progBM: new Set(), progVS: new Set(), trans: 0, mtlTrans: 0, last: "", mtlLast: "", mKeys: new Set(), mProgs: new Set(), oProgs: new Set(), mDraws: 0, miss: caps.map(function() { return 0; }), mtlMiss: 0 }; }
+    function zero() { return { draws: 0, keys: 0, mtlKeys: 0, mtlTgts: 0, progs: 0, vfm: 0, vfmNS: 0, bm: 0, noVS: 0, noBM: 0, noFbo: 0, progBM: 0, progVS: 0, trans: 0, mtlTrans: 0, mKeys: 0, mProgs: 0, oProgs: 0, mShared: 0, mDraws: 0, miss: caps.map(function() { return 0; }), mtlMiss: 0 }; }
+    fr = fresh(); tot = zero();
+    function draw(mode) {
+        var v = cur(), vs = "", vsn = "";
+        for (var i = 0; i < 16; i++) if (v.e[i]) { vs += i + ':' + v.a[i] + ';'; vsn += i + ':' + (v.a[i] || "").split(',').slice(0, 3).join(',') + ';'; }
+        var topo = mode >= 4 ? 't' : mode;
+        var p = idOf(prog), bm = (blendOn ? bf + '|' + be : 'nb') + '|' + cm, f = idOf(fbo);
+        var mt = fbo ? (function(x) { return (x.db === 'none' ? 'none' : x.col) + '|' + x.dep; })(getFbo(fbo)) : 'default';
+        var key = p + '|' + bm + '|' + vs + '|' + f + '|' + topo;
+        var mtlKey = p + '|' + bm + '|' + a2cOn + '|' + vs + '|' + mt + '|' + topo;
+        fr.draws++; fr.keys.add(key); fr.mtlKeys.add(mtlKey); fr.mtlTgts.add(mt); fr.progs.add(p); fr.vfm.add(vs); fr.vfmNS.add(vsn); fr.bm.add(bm);
+        fr.noVS.add(p + '|' + bm + '|' + f + '|' + topo); fr.noBM.add(p + '|' + vs + '|' + f + '|' + topo); fr.noFbo.add(p + '|' + bm + '|' + vs + '|' + topo);
+        fr.progBM.add(p + '|' + bm); fr.progVS.add(p + '|' + vs);
+        if (cm === '0000') { fr.mDraws++; fr.mKeys.add(key); fr.mProgs.add(p); } else fr.oProgs.add(p);
+        if (key !== fr.last) { fr.trans++; fr.last = key; }
+        if (mtlKey !== fr.mtlLast) { fr.mtlTrans++; fr.mtlLast = mtlKey; }
+        for (var c = 0; c < caps.length; c++) {
+            var m = lru[c];
+            if (m.has(key)) { m.delete(key); m.set(key, 1); } else { fr.miss[c]++; m.set(key, 1); if (m.size > caps[c]) m.delete(m.keys().next().value); }
+        }
+        if (mtlMru.has(mtlKey)) { mtlMru.delete(mtlKey); mtlMru.set(mtlKey, 1); }
+        else {
+            fr.mtlMiss++;
+            if (mtlMru.size >= 128) { var k = 0; for (var ek of mtlMru.keys()) { mtlMru.delete(ek); if (++k >= 32) break; } }
+            mtlMru.set(mtlKey, 1);
+        }
+    }
+    wrap('drawElements', function(mode) { draw(mode); });
+    wrap('drawArrays', function(mode) { draw(mode); });
+    g.__pkFrame = function() {
+        if (fr.draws > 20) {
+            frames++; tot.draws += fr.draws; tot.trans += fr.trans; tot.mtlTrans += fr.mtlTrans; tot.mtlMiss += fr.mtlMiss; tot.mDraws += fr.mDraws; tot.mKeys += fr.mKeys.size; tot.mProgs += fr.mProgs.size; tot.oProgs += fr.oProgs.size; fr.mProgs.forEach(function(q) { if (fr.oProgs.has(q)) tot.mShared++; });
+            ['keys', 'mtlKeys', 'mtlTgts', 'progs', 'vfm', 'vfmNS', 'bm', 'noVS', 'noBM', 'noFbo', 'progBM', 'progVS'].forEach(function(k) { tot[k] += fr[k].size; });
+            for (var c = 0; c < caps.length; c++) tot.miss[c] += fr.miss[c];
+        }
+        fr = fresh();
+    };
+    g.__pkReport = function() {
+        if (!frames) return; var n = frames, r = function(x) { return Math.round(x / n); };
+        var ms = caps.map(function(cp, c) { return cp + ':' + r(tot.miss[c]); }).join(' ');
+        console.log('[pipekey] per frame (' + n + ' frames): draws ' + r(tot.draws) + ' distinct keys ' + r(tot.keys) + ' (true Metal ' + r(tot.mtlKeys) + ' across ' + r(tot.mtlTgts) + ' att-sigs, MRU-128/32 misses ' + r(tot.mtlMiss) + ', mtl-trans ' + r(tot.mtlTrans) + ') | progs ' + r(tot.progs) + ' vertex-fmts ' + r(tot.vfm) + ' (no stride ' + r(tot.vfmNS) + ') blend+mask ' + r(tot.bm) + ' | keys without vfmt ' + r(tot.noVS) + ' without blend+mask ' + r(tot.noBM) + ' without target ' + r(tot.noFbo) + ' | prog x blend+mask ' + r(tot.progBM) + ' prog x vfmt ' + r(tot.progVS) + ' | colour-mask-0 draws ' + r(tot.mDraws) + ' keys ' + r(tot.mKeys) + ' programs ' + r(tot.mProgs) + ' (also used with colour: ' + r(tot.mShared) + ') programs with colour ' + r(tot.oProgs) + ' | key transitions ' + r(tot.trans) + ' | LRU misses (cap:misses) ' + ms);
+        var top = Array.from(vsig.entries()).sort(function(a, b) { return b[1] - a[1]; }).slice(0, 14).map(function(e) { return e[0] + ' x' + r(e[1]); });
+        var mis4 = 0, misS = 0; vsig.forEach(function(c, k) { if (/off%4=[123]/.test(k)) mis4 += c; var m = /stride([0-9]+)/.exec(k); if (m && (m[1] % 4)) misS += c; });
+        console.log('[pipekey] vertexAttribPointer per frame ' + r(nvap) + ' (off not %4: ' + r(mis4) + ', stride not %4: ' + r(misS) + ') top signatures: ' + top.join(' | '));
+        vsig = new Map(); nvap = 0;
+        frames = 0; tot = zero();
+    };
+});
+EM_JS(void, gl_pk_frame, (), { if (GLctx && GLctx.__pkFrame) GLctx.__pkFrame(); });
+EM_JS(void, gl_pk_report, (), { if (GLctx && GLctx.__pkReport) GLctx.__pkReport(); });
+bool g_pipekey = false;
+// F1CE_GLDROP=name,name: turn those WebGL calls into no-ops (void state calls only). Diagnostic: removes a call class to
+// measure what it costs the browser's GPU process in the real race (the picture is wrong while it is on).
+EM_JS(void, gl_drop_install, (const char* list), {
+    var names = UTF8ToString(list).split(','), g = GLctx;
+    names.forEach(function(n) { var o = g[n]; if (typeof o === 'function') g[n] = function() {}; });
+});
+// Direct3D11/SwiftShader renderer check for g_fast_fxc (10x faster FXC compile with 0 Metal cache invalidation).
+// Also catches Windows browsers that mask UNMASKED_RENDERER_WEBGL (Brave/Firefox), which otherwise stay ~57 s in the prelink.
+EM_JS(int, gl_detect_fast_fxc, (), {
+    var g = GLctx; if (!g) return 0;
+    var x = g.getExtension('WEBGL_debug_renderer_info');
+    var r = String((x ? g.getParameter(x.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER)) || "");
+    if (/Direct3D11|SwiftShader/i.test(r)) return 1;
+    var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : "";
+    return (/Windows/i.test(ua) && !/Metal|OpenGL|Vulkan|llvmpipe/i.test(r)) ? 1 : 0;
+});
 static void gl_init_once() {
     static bool tried = false;
     if (tried) return;
@@ -4839,20 +4357,18 @@ static void gl_init_once() {
         LOG_W("rsx: OpenGL unavailable, rendering disabled");
         return;
     }
+    if (const char* v = getenv("F1CE_GL_COUNT"); v && atoi(v)) {
+        gl_count_install();
+        g_gl_count = true;
+    }
+    if (const char* v = getenv("F1CE_PIPEKEY"); v && atoi(v)) { gl_pk_install(); g_pipekey = true; }
+    if (const char* d = getenv("F1CE_GLDROP"); d && *d) gl_drop_install(d);
     glGenVertexArrays(1, &g_vao);
     glBindVertexArray(g_vao);
-#ifdef __EMSCRIPTEN__
     g_cur_vao = g_vao;
     for (GLuint i = 0; i < 16; i++) glVertexAttrib4f(i, 0, 0, 0, 1);
-#else
-    for (GLuint i = 0; i < 16; i++) {   // attribute i reads float4 records from vertex buffer binding i
-        glVertexAttribFormat(i, 4, GL_FLOAT, GL_FALSE, 0);
-        glVertexAttribBinding(i, i);
-    }
-#endif
     glGenBuffers(16, g_vbo);
     glGenBuffers(1, &g_ibo);
-#ifdef __EMSCRIPTEN__
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ibo);   // fixes its WebGL type as an element buffer before COPY_WRITE uploads
     g_cur_ibo = g_ibo;
     const auto context = emscripten_webgl_get_current_context();
@@ -4861,6 +4377,16 @@ static void gl_init_once() {
         glGetFloatv(0x84FF /*GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT*/, &g_max_anisotropy);
     g_parallel_compile = emscripten_webgl_enable_extension(context, "KHR_parallel_shader_compile");
     LOG_I("rsx: KHR_parallel_shader_compile %s", g_parallel_compile ? "on: programs link in the background" : "missing: links wait");
+    if (const char* v = getenv("F1CE_VPULL")) g_pull.requested = atoi(v) != 0;
+    if (g_pull.requested && pass_batch_on() && !g_no_state_cache) {
+        GLint limit = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+        g_vpull = limit >= (GLint)PullArena::width;
+        if (g_vpull) g_pull.init();
+    }
+    if (const char* v = getenv("F1CE_FAST_FXC")) g_fast_fxc = atoi(v) != 0;
+    else g_fast_fxc = gl_detect_fast_fxc() != 0;
+    LOG_I("rsx: fast FXC shader dialect %s", g_fast_fxc ? "on (Direct3D11/SwiftShader)" : "off (Metal/GL preserved)");
     prelink_start();
     GLint ubo_align = 256;
     glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ubo_align);
@@ -4890,19 +4416,6 @@ static void gl_init_once() {
     g_pass.floats.reserve(16 * 1024);
     g_pass.cmds.reserve(512);
     host::input_clock_reset();
-#else
-    ring_init();
-    heap_init();
-    iarena_init();
-    // the PPU throttle gives up after 15 s; a cold program database takes longer and the game then rewrites the
-    // command lists of frame 1 under the waiting RSX (guest memory fault), so it waits for the whole phase
-    load_used_keys();
-    g_rsx_starting = true;
-    precompile_programs();
-    g_rsx_starting = false;
-    host::input_clock_reset();
-    if (g_preloaded.empty() && keep_programs()) start_preload();   // no database yet: the binaries of earlier sessions, in the background
-#endif
     glGenTextures(1, &g_present_tex);
     gl_ok = true;
     LOG_I("rsx: OpenGL renderer ready (%s)", (const char*)glGetString(GL_RENDERER));
@@ -4932,9 +4445,7 @@ void method_2d(u32 sub, u32 mm, u32 arg) {
             Surface& s = it->second;
             u32 w = std::min(len / 4, s.width), h = std::min(lines, s.height);
             if (w && h) {
-#ifdef __EMSCRIPTEN__
                 flush_pass(5);
-#endif
                 resolve_ms(s);
                 const GLuint src_fbo = s.fbo;
                 const u32 src_fmt = s.format;
@@ -4943,12 +4454,15 @@ void method_2d(u32 sub, u32 mm, u32 arg) {
                 const u32 cw = std::min(w, d->width), ch = std::min(h, d->height);
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fbo);
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d->fbo); g_tgt_valid = false;
+                color_back(*d);
                 glDisable(GL_SCISSOR_TEST);
                 srgb_write(false);
                 glBlitFramebuffer(0, 0, (GLint)(scaled(cw, src_sx)), (GLint)(scaled(ch, src_sy)), 0, 0, (GLint)(scaled(cw, d->scale_x)), (GLint)(scaled(ch, d->scale_y)),
                                   GL_COLOR_BUFFER_BIT, src_sx == d->scale_x && src_sy == d->scale_y ? GL_NEAREST : GL_LINEAR);
+                g_pr_blits[2]++;
                 glBindFramebuffer(GL_FRAMEBUFFER, 0); g_tgt_valid = false;
                 d->ms_dirty = false;
+                d->clean_clear = false;
                 d->write_seq = ++g_write_seq;
                 if (d->width == d->height) g_square_write_seq = g_write_seq;
                 d->last_use = g_frame;
@@ -4986,7 +4500,6 @@ struct ZPassState {
 // ~4 s in, 3/3). Each span then counts as WebGL's GL_ANY_SAMPLES_PASSED would if its draws were visible: 1 if it had
 // a draw, else 0 (fake ids below, never real queries). The game's glare/flare then never sees the sun occluded.
 bool no_gl_query() { static const bool v = getenv("F1CE_NO_GL_QUERY") && atoi(getenv("F1CE_NO_GL_QUERY")) != 0; return v; }
-#ifdef __EMSCRIPTEN__
 inline u32 zpass_every() {
     static const u32 v = [] {
         const char* e = getenv("F1CE_ZPASS_EVERY");
@@ -4996,8 +4509,12 @@ inline u32 zpass_every() {
     return v;
 }
 inline bool zpass_skip_frame() { return zpass_every() > 1 && (g_frame % zpass_every()) != 0; }
-#endif
 constexpr GLuint ZPASS_FAKE_NONE = ~0u, ZPASS_FAKE_DRAWN = ~0u - 1, ZPASS_FAKE_CACHED = ~0u - 2;
+bool zpass_draw_noop() {
+    if (reg(0x0324) != 0 || (reg(0x0A70) & 1) != 0 || (reg(0x0348) & 1) != 0) return false;
+    if (g_zpass.active == ZPASS_FAKE_NONE) { g_draws++; return true; }
+    return g_zpass.active == 0 || g_zpass.active == ZPASS_FAKE_CACHED;
+}
 GLuint zpass_query() {
     if (g_zpass.free_q.empty()) { GLuint q; glGenQueries(1, &q); return q; }
     GLuint q = g_zpass.free_q.back();
@@ -5006,11 +4523,8 @@ GLuint zpass_query() {
 }
 void zpass_open_span() {
     if (no_gl_query()) { g_zpass.active = ZPASS_FAKE_NONE; g_zpass.span_draws = g_draws; return; }
-#ifdef __EMSCRIPTEN__
     if (zpass_skip_frame()) { g_zpass.active = ZPASS_FAKE_CACHED; return; }
-#endif
     g_zpass.active = zpass_query();
-#ifdef __EMSCRIPTEN__
     if (pass_batch_on() && !g_pass.cmds.empty() && !g_pass.flushing) {
         PassCmd c;
         c.kind = PassCmd::CMD_ZPASS_OPEN;
@@ -5018,7 +4532,6 @@ void zpass_open_span() {
         g_pass.cmds.push_back(c);
         return;
     }
-#endif
     glBeginQuery(ZPASS_QUERY_TARGET, g_zpass.active);
 }
 void zpass_close_span() {
@@ -5030,7 +4543,6 @@ void zpass_close_span() {
     }
     if (no_gl_query()) g_zpass.spans.push_back(g_draws != g_zpass.span_draws ? ZPASS_FAKE_DRAWN : ZPASS_FAKE_NONE);
     else {
-#ifdef __EMSCRIPTEN__
         if (pass_batch_on() && !g_pass.cmds.empty() && !g_pass.flushing) {
             PassCmd c;
             c.kind = PassCmd::CMD_ZPASS_CLOSE;
@@ -5039,7 +4551,6 @@ void zpass_close_span() {
             g_zpass.active = 0;
             return;
         }
-#endif
         glEndQuery(ZPASS_QUERY_TARGET);
         g_zpass.spans.push_back(g_zpass.active);
     }
@@ -5054,22 +4565,18 @@ void zpass_enable(bool on) {
 // writes pending reports in order: those whose queries are done, or (block) all of them, or those of frames before
 // `want` (blocking on their queries); then recycles the queries no pending report uses any more
 void zpass_resolve(bool block, u64 want = 0) {
-#ifdef __EMSCRIPTEN__
     if (block || want) flush_pass(6);
-#endif
     auto value = [&](GLuint q) {
         if (q == ZPASS_FAKE_CACHED) return GLuint(0);
         if (no_gl_query() || q >= ZPASS_FAKE_CACHED) return GLuint(q == ZPASS_FAKE_DRAWN);
         auto it = g_zpass.value.find(q);
         if (it != g_zpass.value.end()) return it->second;
         GLuint v = 0;
-#ifdef __EMSCRIPTEN__
         // WebGL may withhold the result until the browser event loop runs. A guest waiting
         // for its report must still make progress even if a span is not ready.
         GLuint available = 0;
         glGetQueryObjectuiv(q, GL_QUERY_RESULT_AVAILABLE, &available);
         if (!available) return v;
-#endif
         glGetQueryObjectuiv(q, GL_QUERY_RESULT, &v);
         return g_zpass.value[q] = v;
     };
@@ -5132,11 +4639,7 @@ bool present_pass(Surface& s, GLint ww, GLint wh) {
     static GLuint prog = 0;
     static GLint loc_p = -1, loc_win = -1, loc_gamma = -1;
     static bool failed = false;
-#ifdef __EMSCRIPTEN__
     if (failed) return false;
-#else
-    if (failed || !glGenerateMipmap) return false;
-#endif
     if (!prog) {
         const std::string vs =
             std::string(fullscreen_shader_header) +
@@ -5174,6 +4677,18 @@ bool present_pass(Surface& s, GLint ww, GLint wh) {
     float level = std::max(0.0f, std::log2(std::min((float)pw / (float)rw, (float)ph / (float)rh)));
     active_unit(0);
     bind_tex2d(s.tex);
+    {   // FXAA taps up to 4 px outside the image: clamp so the wrap does not pull the sky onto the bottom (HUD) edge.
+        // The cache records the clamp (addr 0x303) and seq moves, so the surface's next use as a game texture with
+        // another wrap sets it again, and a frame whose surface is already clamped costs no call.
+        TexParamSlot& tps = tex_param_slot(s.tex);
+        if (!tps.wrap_set || wrap_mode(tps.addr & 0xF) != GL_CLAMP_TO_EDGE || wrap_mode((tps.addr >> 8) & 0xF) != GL_CLAMP_TO_EDGE) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            tps.addr = 0x303;
+            tps.wrap_set = true;
+            tps.seq++;
+        }
+    }
     if (level > 0.0f) {
         glGenerateMipmap(GL_TEXTURE_2D);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -5193,11 +4708,7 @@ bool present_pass(Surface& s, GLint ww, GLint wh) {
     glUniform4f(loc_p, level, fxaa_on() ? 1.0f : 0.0f, 1.0f / lw, 1.0f / lh);
     if (loc_win >= 0) glUniform4f(loc_win, (float)rx, (float)ry, (float)rw, (float)rh);
     if (loc_gamma >= 0) glUniform4f(loc_gamma, gamma(), 0.0f, 0.0f, 0.0f);
-#ifdef __EMSCRIPTEN__
     bind_vao(g_vao);
-#else
-    glBindVertexArray(g_vao);
-#endif
     glDrawArrays(GL_TRIANGLES, 0, 3);
     if (level > 0.0f) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     // the draws' cached GL state is no longer what is set
@@ -5254,11 +4765,7 @@ void overlay_pass(GLint ww, GLint wh) {
     glViewport(0, 0, ww, wh);
     glUseProgram(prog);
     glUniform4f(loc_h, (float)im.h - 0.5f, 0, 0, 0);
-#ifdef __EMSCRIPTEN__
     bind_vao(g_vao);
-#else
-    glBindVertexArray(g_vao);
-#endif
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_BLEND);
     g_tgt_valid = g_state_valid = false;
@@ -5294,10 +4801,8 @@ void vp_const_words(const u32* a, u32 n) {
         vp_slot_ver[slot] = vp_ver;
         if (slot < g_vp_dirty_lo) g_vp_dirty_lo = slot;
         if (slot > g_vp_dirty_hi) g_vp_dirty_hi = slot;
-#ifdef __EMSCRIPTEN__
         if (slot >= 256 && slot <= 271) g_vcd_dirty = true;
         else if (slot >= 458 && slot <= 467) g_vcp_dirty = true;
-#endif
         memcpy(&vp_consts[vp_const_pos], &a[i], 4);
     }
 }
@@ -5409,7 +4914,6 @@ void method(u32 m, u32 arg) {
     }
 }
 
-#ifdef __EMSCRIPTEN__
 static void report_web_perf_flip() {
     const double now = emscripten_get_now();
     static const double start = now;
@@ -5419,9 +4923,10 @@ static void report_web_perf_flip() {
     const double dt = now - last_flip;
     g_web_perf.frame_max_ms = std::max(g_web_perf.frame_max_ms, dt);
     last_flip = now;
-    static u64 prev_idle_us = g_rsx_idle_us;
-    const double idle_ms = (g_rsx_idle_us - prev_idle_us) / 1000.0;
-    prev_idle_us = g_rsx_idle_us;
+    const u64 idle_now = g_rsx_idle_us.load(std::memory_order_relaxed);
+    static u64 prev_idle_us = idle_now;
+    const double idle_ms = (idle_now - prev_idle_us) / 1000.0;
+    prev_idle_us = idle_now;
     static const bool spike_log = getenv("F1CE_SPIKE_LOG") != nullptr;
     if (spike_log && dt > 23.0 && g_pass.f_cmds > 500) {
         const double cpu_ms = dt - idle_ms - g_pass.f_flush_ms - g_pass.f_prog_ms - g_pass.f_pres_ms - g_pass.f_swap_ms - g_pass.f_evict_ms;
@@ -5435,9 +4940,26 @@ static void report_web_perf_flip() {
     g_pass.f_vtx_pass = g_pass.f_vtx_rnew = g_pass.f_vtx_rmod = g_pass.f_vtx_ve = 0;
     memset(g_pass.f_why, 0, sizeof(g_pass.f_why));
     g_pass.f_flush_ms = g_pass.f_prog_ms = g_pass.f_pres_ms = g_pass.f_swap_ms = g_pass.f_evict_ms = 0;
+    if (g_pipekey) gl_pk_frame();
+    if (g_pass_reuse) g_pr.on_frame();
     const auto second = static_cast<uint64_t>((now - start) / 1000.0);
     if (second == last_second) return;
     last_second = second;
+    if (g_gl_count) gl_count_report(g_web_perf.flips);
+    if (g_pipekey) gl_pk_report();
+    if (g_pass_reuse) g_pr.report();
+    if (g_pull.requested && g_web_perf.flips) {
+        printf("[vpull] per frame pulled %.1f declined %.1f, cached %zu texels, capacity %u\n",
+               (double)g_pull.draws / g_web_perf.flips, (double)(g_web_perf.draws - g_pull.draws) / g_web_perf.flips,
+               g_pull.data.size() / 4, g_pull.capacity);
+        g_pull.draws = 0;
+    }
+    if (g_md_census && g_web_perf.flips) {
+        const double f = g_web_perf.flips;
+        printf("[md] per frame: draws %.0f, calls if one per run: fixed %.0f, +vtx %.0f, +all %.0f; breaks: program %.0f state %.0f textures %.0f mode %.0f; vertex breaks: offsets %.0f buffers %.0f layout %.0f\n",
+               g_md[0] / f, g_md[1] / f, g_md[2] / f, g_md[3] / f, g_md[4] / f, g_md[5] / f, g_md[6] / f, g_md[7] / f, g_md[8] / f, g_md[9] / f, g_md[10] / f);
+        memset(g_md, 0, sizeof(g_md));
+    }
 
     uint64_t fetches = 0, bytes = 0;
     double fetch_ms = 0, fetch_max_ms = 0, lock_ms = 0;
@@ -5481,17 +5003,14 @@ static void report_web_perf_flip() {
            (uintptr_t)sbrk(0) / 1048576.0, mi.arena / 1048576.0, (mem::USER_SIZE - mem::user_available()) / 1048576.0);
     g_web_perf = {};
 }
-#endif
 
 u64 g_3d_frame = 0;   // frame of the first 3D scene (F1CE_QUIT_AFTER_3D runs), for F1CE_DUMP_WINDOW_RANGE=+a:b
 void flip(u32 ea, u32 pitch, u32 width, u32 height) {
     note_display(ea - mem::RSX_LOCAL);
     gl_init_once();
-#ifdef __EMSCRIPTEN__
     static const bool spike_log_f = getenv("F1CE_SPIKE_LOG") != nullptr;
     if (gl_ok) flush_pass(6);
     const double t_pres0 = spike_log_f ? emscripten_get_now() : 0.0;
-#endif
     if (gl_ok) resolve_all_ms();
     {   // debug: F1CE_RSX_STALL=<frame>:<ms>[:<count>] stalls the renderer (tests the PPU throttle / FIFO robustness)
         static const char* st = getenv("F1CE_RSX_STALL");
@@ -5513,7 +5032,7 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
         }
     }
     {   // debug: F1CE_FLIP_LOG=<first>,<count> logs the displayed buffer and the targets drawn/cleared per frame
-        static const char* fl = getenv("F1CE_FLIP_LOG");
+        static const char* fl = flip_log_env();
         static u64 first = fl ? strtoull(fl, nullptr, 10) : 0, count = fl && strchr(fl, ',') ? strtoull(strchr(fl, ',') + 1, nullptr, 10) : 0;
         if (fl && g_frame >= first && g_frame < first + count) {
             std::string d;
@@ -5522,17 +5041,14 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
         }
         g_frame_targets.clear();
     }
-#ifdef __EMSCRIPTEN__
+    g_frame_scene = g_scene_tag.load(std::memory_order_acquire);
     prelink_step();
     pipe_warm_step();
-#endif
     g_frame++;
     if (g_frame % 300 == 0) LOG_I("rsx flip: display buffer offset %08x", ea - mem::RSX_LOCAL);
     if (!gl_ok) {
         host::present(ea, pitch, width, height);
-#ifdef __EMSCRIPTEN__
         report_web_perf_flip();
-#endif
         return;
     }
     static u32 g_last_presented_offset = ~0u;
@@ -5575,18 +5091,14 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
     bool overlay_drawn = false;   // (before the window dump, so that it shows the dialogs)
     if (it != g_surfaces.end()) {
         Surface& s = it->second;
-        // the vertex shader already maps RSX top-left window coords to GL (top row = top of image)
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0); g_tgt_valid = false;
         srgb_write(false);
         const u32 pw = scaled(s.width, s.scale_x), ph = scaled(s.height, s.scale_y);
-#ifdef __EMSCRIPTEN__
         // The SDL canvas may be multisampled. WebGL2 cannot blit into a multisampled destination.
         const bool use_present_pass = true;
-#else
-        const bool use_present_pass = res_scaled() || fxaa_on() || gamma() != 1.0f;
-#endif
         if (!(use_present_pass && present_pass(s, ww, wh))) {
+            // the vertex shader already maps RSX top-left window coords to GL (top row = top of image)
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             GLint rx, ry, rw, rh;
             present_rect(s, ww, wh, &rx, &ry, &rw, &rh);
             if (rw != ww || rh != wh) {   // black bars around the image
@@ -5597,11 +5109,11 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
                 g_state_valid = false;
             }
             glBlitFramebuffer(0, 0, (GLint)pw, (GLint)ph, rx, ry, rx + rw, ry + rh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            g_pr_blits[3]++;
         }
+        g_tgt_valid = false;
         if (practice_ghost::draw_gl(ww, wh)) {
-#ifdef __EMSCRIPTEN__
             g_cur_vao = 0; g_cur_vbo = 0; g_cur_ibo = 0;
-#endif
             g_cur_prog = 0; g_tgt_valid = g_state_valid = false;
         }
         overlay_pass(ww, wh);
@@ -5631,69 +5143,88 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
                 if (FILE* f = fopen(name, "wb")) { fwrite(fl.data(), 4, fl.size(), f); fclose(f); }
             }
         }
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo);   // (frame dumps below read the display buffer)
-        if (host::dump_frame_due()) {
-            std::vector<u32> px((size_t)pw * ph);
-            srgb_write(false);
-            read_pixels_bgra(0, 0, pw, ph, px.data());
-            std::vector<u32> flipped(px.size());
-            for (u32 y = 0; y < ph; y++)
-                memcpy(&flipped[(size_t)y * pw], &px[(size_t)(ph - 1 - y) * pw], pw * 4);
-            host::dump_frame(flipped.data(), pw, ph);
-        }
-        glBindFramebuffer(GL_FRAMEBUFFER, 0); g_tgt_valid = false;
     }
     if (!overlay_drawn) overlay_pass(ww, wh);
     zpass_resolve(rsx::zpass_mode() == rsx::ZpassMode::flip);
+    bool wb_bound = false;
     for (auto& [k, sf] : g_surfaces)   // main-memory render targets: drain before swap on native; on web, drain ONLY at start of next frame (empty cmdbuf)
-        if (sf.main_ea) {
-#ifndef __EMSCRIPTEN__
-            write_back_pending(&sf);
-#endif
+        if (sf.main_ea && sf.wb_dirty) {
             write_back_start(&sf);
+            wb_bound = true;
         }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0); g_tgt_valid = false;
-#ifdef __EMSCRIPTEN__
+    if (wb_bound) glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    g_tgt_valid = false;
     if (spike_log_f) g_pass.f_pres_ms = emscripten_get_now() - t_pres0;
     const double t_sw0 = spike_log_f ? emscripten_get_now() : 0.0;
-#endif
     u64 ts = time_usec();
     host::gl_swap();
     g_prof.other += time_usec() - ts;
-#ifdef __EMSCRIPTEN__
     if (spike_log_f) g_pass.f_swap_ms = emscripten_get_now() - t_sw0;
     report_web_perf_flip();
-#endif
     {
         static u64 window_start = time_usec(), window_frames = 0;
-        static u64 idle_last = g_rsx_idle_us;
-#ifdef __EMSCRIPTEN__
+        static u64 idle_last = g_rsx_idle_us.load(std::memory_order_relaxed);
         if (g_gl_profile && g_frame == 1) {
             report_gl_profile(0, 0, 0, 0, 0, nullptr, 0);
             g_gl_cache_calls = {};
         }
-#endif
         window_frames++;
         if (time_usec() - window_start >= 5000000) {
             u64 now = time_usec(), wall = now - window_start;
             double nf = (double)window_frames;
             window_frames = 0;
-            u64 idle = g_rsx_idle_us - idle_last;
-            idle_last = g_rsx_idle_us;
-#ifdef __EMSCRIPTEN__
+            const u64 idle_cur = g_rsx_idle_us.load(std::memory_order_relaxed);
+            u64 idle = idle_cur - idle_last;
+            idle_last = idle_cur;
             if (g_gl_profile) {
                 char output[8192];
                 if (report_gl_profile((int)nf, wall / nf / 1e3, idle / nf / 1e3, g_prof.other / nf / 1e3,
                                       g_prof.draws / nf, output, sizeof(output)))
                     printf("[fce] prof GL %s\n", output);
-                printf("[fce] prof cache_gl vbo=%.2f vao=%.2f uniform=%.2f texture=%.2f texparam_noop_selects=%.2f depth_mask_noops=%.2f color_mask_noops=%.2f texture_hash_ms=%.3f allregion=%.1f samefirst=%.1f vao_ok=%.1f vao_hit=%.1f\n",
+                printf("[fce] prof cache_gl vbo=%.2f vao=%.2f uniform=%.2f texture=%.2f texture_hash_ms=%.3f allregion=%.1f samefirst=%.1f vao_ok=%.1f vao_hit=%.1f\n",
                        g_gl_cache_calls.vbo / nf, g_gl_cache_calls.vao / nf, g_gl_cache_calls.uniform / nf,
-                       g_gl_cache_calls.texture / nf, g_gl_cache_calls.texparam_noop_selects / nf,
-                       g_gl_cache_calls.depth_mask_noops / nf, g_gl_cache_calls.color_mask_noops / nf, g_prof.t_texhash / nf / 1e3,
+                       g_gl_cache_calls.texture / nf, g_prof.t_texhash / nf / 1e3,
                        g_gl_cache_calls.d_allregion / nf, g_gl_cache_calls.d_samefirst / nf, g_gl_cache_calls.d_vao_ok / nf, g_gl_cache_calls.d_vao_hit / nf);
                 g_gl_cache_calls = {};
+                printf("[fce] prof flush cmds=%.1f fbo=%.1f texparam=%.1f texup=%.1f vtxregion=%.1f idx=%.1f resolve=%.1f flip=%.1f nobatch=%.1f hud=%.1f scissor=%.1f\n",
+                       g_flush_cmds_win / nf, g_flush_why_win[0] / nf, g_flush_why_win[1] / nf, g_flush_why_win[2] / nf, g_flush_why_win[3] / nf,
+                       g_flush_why_win[4] / nf, g_flush_why_win[5] / nf, g_flush_why_win[6] / nf, g_flush_why_win[7] / nf, g_flush_why_win[8] / nf,
+                       g_flush_why_win[9] / nf);
+                memset(g_flush_why_win, 0, sizeof(g_flush_why_win));
+                printf("[fce] prof region recenter=%.1f/%.0fv grow=%.1f/%.0fv changed=%.1f/%.0fv streamed=%.1f/%.0fv fp_hashes=%.1f regions=%zu\n",
+                       g_rg_win[0] / nf, g_rg_win[1] / nf, g_rg_win[2] / nf, g_rg_win[3] / nf, g_rg_win[4] / nf, g_rg_win[5] / nf,
+                       g_rg_win[6] / nf, g_rg_win[7] / nf, g_fp_hashes_win / nf, g_regions.size());
+                memset(g_rg_win, 0, sizeof(g_rg_win));
+                {
+                    std::vector<std::pair<u64, TexHashWin>> v(g_tex_hash_win.begin(), g_tex_hash_win.end());
+                    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
+                    char line[512]; int o = snprintf(line, sizeof(line), "[fce] prof texhash n=%zu", v.size());
+                    for (size_t k = 0; k < v.size() && k < 5 && o < 400; k++)
+                        o += snprintf(line + o, sizeof(line) - o, " | ea=%08x %ux%u f=%x %.0fKB/f %.1f/f", (u32)(v[k].first >> 32), v[k].second.w,
+                                      v[k].second.h, v[k].second.fmt, v[k].second.bytes / nf / 1024.0, v[k].second.n / nf);
+                    printf("%s\n", line);
+                    g_tex_hash_win.clear();
+                    u64 tot = 0, tot_n = 0, by_kind[3] = {};
+                    for (auto& [k, e] : g_vtx_hash_win) { tot += e.bytes; tot_n += e.n; by_kind[e.fmt < 3 ? e.fmt : 0] += e.bytes; }
+                    std::vector<std::pair<u64, TexHashWin>> vv(g_vtx_hash_win.begin(), g_vtx_hash_win.end());
+                    std::sort(vv.begin(), vv.end(), [](const auto& a, const auto& b) { return a.second.bytes > b.second.bytes; });
+                    o = snprintf(line, sizeof(line), "[fce] prof vtxhash keys=%zu %.0fKB/f %.0f/f region=%.0fKB vtxe=%.0fKB", vv.size(), tot / nf / 1024.0, tot_n / nf, by_kind[1] / nf / 1024.0, by_kind[2] / nf / 1024.0);
+                    for (size_t k = 0; k < vv.size() && k < 5 && o < 400; k++)
+                        o += snprintf(line + o, sizeof(line) - o, " | %08x k%u sp=%u fl=%u %.0fKB/f %.1f/f", (u32)(vv[k].first >> 32), vv[k].second.fmt, vv[k].second.w,
+                                      vv[k].second.h, vv[k].second.bytes / nf / 1024.0, vv[k].second.n / nf);
+                    printf("%s\n", line);
+                    {   // region hash bytes by why-flags (1 small, 4 partial, 8 changed<=120f, 16 no sentinel, 32 sparse)
+                        std::map<u32, u64> byf;
+                        for (auto& [k, e] : g_vtx_hash_win) if (e.fmt == 1) byf[e.h & ~2u] += e.bytes;
+                        o = snprintf(line, sizeof(line), "[fce] prof vtxhash-why");
+                        for (auto& [f, b] : byf) if (o < 480) o += snprintf(line + o, sizeof(line) - o, " f%u=%.0fKB", f, b / nf / 1024.0);
+                        printf("%s\n", line);
+                    }
+                    g_vtx_hash_win.clear();
+                }
+                g_fp_hashes_win = 0;
+                g_flush_cmds_win = 0;
             }
-#endif
             LOG_I("perf vtx: converted %.0f cached-range verts + %.0f instanced verts per frame, hashed %.1f MB vertex + %.1f MB texture data (new %.0f, changed %.0f), %.0f indices rebuilt (region grow %.0f changed %.0f, old path %.0f) | ms: ring wait %.1f (%.0f segments) index %.1f hash %.1f convert+upload %.1f bind %.1f (%.0f calls) draw call %.1f",
                   g_prof.conv_verts / nf, g_prof.conv_inst / nf, g_prof.hashed / nf / 1e6, g_prof.tex_hashed / nf / 1e6,
                   g_prof.conv_new / nf, g_prof.conv_changed / nf, g_prof.idx_built / nf, g_prof.ir_grow / nf, g_prof.ir_changed / nf, g_prof.idx_old / nf, g_prof.t_ringwait / nf / 1e3, g_prof.ring_segs / nf, g_prof.t_index / nf / 1e3, g_prof.t_hash / nf / 1e3, g_prof.t_conv / nf / 1e3, g_prof.t_bind / nf / 1e3, g_prof.binds / nf, g_prof.t_draw / nf / 1e3);
@@ -5709,9 +5240,6 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
             LOG_I("perf texture units: %.0f memo hits, %.0f misses per frame", g_prof.memo_hits / nf, g_prof.memo_miss / nf);
             if (g_prof.tex_decoded)
                 LOG_I("perf textures: %.2f MB decoded per frame, %.2f ms (upload + dispatch)", g_prof.tex_decoded / nf / 1048576.0, g_prof.t_texdec / nf / 1e3);
-            if (g_vtx_gpu)
-                LOG_I("perf vertex heap: %.1f MB in use, %zu raw regions, %u failed allocations, %zu blocks pending", g_heap.used / 1048576.0,
-                      g_raw_regions.size(), g_heap.failed, g_heap.pending.size());
             g_prof = {};
             window_start = now;
         }
@@ -5785,16 +5313,10 @@ void flip(u32 ea, u32 pitch, u32 width, u32 height) {
                                   (unsigned long long)g_frame, (unsigned long long)g_draws, g_programs.size(),
                                   g_textures.size(), g_surfaces.size(), g_vtx_cache.size(), g_idx_cache.size());
     evict_index_caches(60);
-#ifdef __EMSCRIPTEN__
     const double t_ev0 = spike_log_f ? emscripten_get_now() : 0.0;
-#endif
     evict_buffers();
-    if (g_frame % 60 == 0) { evict_raw_regions(); evict_textures(); }
-#ifdef __EMSCRIPTEN__
+    if (g_frame % 60 == 0) evict_textures();
     if (spike_log_f) g_pass.f_evict_ms = emscripten_get_now() - t_ev0;
-#endif
-    heap_end_frame(g_heap);
-    heap_end_frame(g_iheap);
 }
 
 // "rsx mem:" (with the "mem:" line, on the RSX thread): what the caches hold; texture and surface sizes are estimates

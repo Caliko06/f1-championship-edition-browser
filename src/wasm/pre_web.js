@@ -118,14 +118,14 @@ Module['preRun'].push(() => {
   };
   // ProgRecord stream helpers shared by the seed merge and the pending-seed apply.
   const SHADER_DIR = '/ps3_data/dev_hdd0/fce/shader_cache', SHADER_DB = SHADER_DIR + '/programs.bin', SHADER_PENDING = SHADER_DIR + '/seed_pending.bin';
-  const MAGIC = 0x46314442, PIPE = 0x46315053, REC = 48;   // a program record + its microcode; a pipeline record alone
+  const MAGIC = 0x46314442, PIPE = 0x46315053, TAG = 0x46314754, REC = 48;   // a program record + its microcode; a pipeline or scene record alone
   const scanKeys = (buf, onRec) => {
     const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     let off = 0;
     while (off + REC <= buf.byteLength) {
       const magic = dv.getUint32(off, true);
-      if (magic === PIPE) {
-        onRec('p' + Array.from(buf.subarray(off + 4, off + REC)).join(','), off, off + REC);
+      if (magic === PIPE || magic === TAG) {
+        onRec((magic === PIPE ? 'p' : 't') + Array.from(buf.subarray(off + 4, off + REC)).join(','), off, off + REC);
         off += REC;
         continue;
       }
@@ -235,33 +235,67 @@ Module['preRun'].push(() => {
     catch (e) { if (e && e.errno !== 44) console.warn('shaders: db stat failed', e); }
     if (dbWarm) shaderSeed(true).then((added) => { if (added > 0) Module['fceFlushSaves'](); })
       .catch((e) => console.warn('[seed] bg:', e));
+    let initialFlush = Promise.resolve(true);
     Promise.all([seedProfiles(), dbWarm ? 0 : shaderSeed(false)]).then(([seeded, shadersAdded]) => {
       if (seeded > 0) console.log('saves: seeded ' + seeded + ' ready BCES00005 profiles');
-      if (seeded > 0 || shadersAdded > 0 || pendingApplied > 0) Module['fceFlushSaves']();
+      if (seeded > 0 || shadersAdded > 0 || pendingApplied > 0) initialFlush = Module['fceFlushSaves']();
     }).catch((e) => {
       console.log('saves: seed skipped ' + (e && e.message || e));
     }).finally(() => {
       removeRunDependency('fce-saves');
       // Non-stacking periodic sync: schedules next tick only after current IndexedDB sync completes; skipped while no
       // file changed since the last successful store (a failed store keeps the old signature, so the next tick retries).
-      let storedSig = null;
-      const scheduleSync = () => setTimeout(() => {
-        let sig = null;
-        try { sig = fceSavesSig(); }
-        catch (e) { console.warn('saves: scan failed, storing anyway', e); }
-        if (sig !== null && sig === storedSig) { scheduleSync(); return; }
+      // While the player drives (hle_mfd.cpp player_driving: live car control, false once paused or in a menu) a store
+      // waits: syncfs serializes every changed file on this thread mid-race (programs.bin grows with each pipeline a race
+      // builds). It is checked again each second, so the store lands within ~1 s of a pause, a menu or the race's end;
+      // pagehide and a hidden tab still store at once.
+      let storedSig = null, deferredAt = 0;
+      const readSig = () => {
+        try { return fceSavesSig(); }
+        catch (e) { console.warn('saves: scan failed, storing anyway', e); return null; }
+      };
+      // Capture baseline signature once the initial restore (+ optional seed flush) settles so warm boots skip a
+      // redundant full IDB write 5 s after launch when nothing changed.
+      initialFlush.then((ok) => { if (ok && storedSig === null) storedSig = readSig(); })
+        .catch((e) => console.debug('saves: initial baseline skipped:', e && e.message || e));
+      const driving = () => {
+        try { return Module['_f1ce_player_driving']?.() === 1; }
+        catch (e) { console.warn('saves: driving probe failed', e); return false; }
+      };
+      const flushIfDirty = (logPerf) => {
+        const sig = readSig();
+        if (sig !== null && sig === storedSig) return Promise.resolve(false);
         const t = performance.now();
-        Module['fceFlushSaves']().then((ok) => {
-          if (ok) storedSig = sig;
-          console.log('[perf] syncfs ' + (performance.now() - t).toFixed(0) + ' ms t=' + (globalThis.fceT ? fceT() : '?') + ' logkb=' + fceLogKb());
-        }).finally(scheduleSync);
-      }, 5000);
+        return Module['fceFlushSaves']().then((ok) => {
+          if (ok && sig !== null) storedSig = sig;
+          if (logPerf) console.log('[perf] syncfs ' + (performance.now() - t).toFixed(0) + ' ms t=' + (globalThis.fceT ? fceT() : '?') + ' logkb=' + fceLogKb());
+          return ok;
+        });
+      };
+      // Triggered immediately by hle_savedata.cpp on save/delete completion so closing the tab inside the 5 s window
+      // never loses a fresh save (p50 store time 1 ms, p90 15 ms). Still defers if driving.
+      Module['fceSaveNow'] = () => {
+        if (!driving()) flushIfDirty(true);
+        else if (!deferredAt) deferredAt = performance.now();
+      };
+      const scheduleSync = (ms = 5000) => setTimeout(() => {
+        if (driving()) {
+          if (!deferredAt) deferredAt = performance.now();
+          scheduleSync(1000);
+          return;
+        }
+        if (deferredAt) {
+          console.log('[perf] syncfs waited ' + ((performance.now() - deferredAt) / 1000).toFixed(1) + ' s for the car to stop');
+          deferredAt = 0;
+        }
+        flushIfDirty(true).finally(() => scheduleSync());
+      }, ms);
       scheduleSync();
       // A save is only in the in-memory FS until syncfs runs, so a tab closed (or reloaded) inside the 5 s window lost it:
       // flush when the page goes away. Best effort: the browser runs the IndexedDB transaction after pagehide.
       addEventListener('pagehide', () => Module['fceFlushSaves']());
       addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') Module['fceFlushSaves']();
+        if (document.visibilityState === 'hidden') flushIfDirty(false);
       });
     });
   });

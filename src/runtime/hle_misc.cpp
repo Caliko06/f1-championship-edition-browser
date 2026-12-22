@@ -213,6 +213,10 @@ HLE_FUNC(cellSysutilUnregisterCallback) {
     RET(CELL_OK);
 }
 HLE_FUNC(cellSysutilCheckCallback) {
+    // ONLINE.BIN's SVML menus run no game ticks (online_ticks_probe 0x342214 is skipped there); this per-frame call on
+    // the main thread is where the PS3 runs guest callbacks: S2 direct create / join (hle_online_qa.cpp) runs here too
+    extern void online_s2_tick(PPUContext& c);
+    if (g_online_image) online_s2_tick(c);
     if (host::quit_requested()) {
         static bool sent = false;
         if (!sent) { sent = true; sysutil_post_event(0x0101, 0); }   // CELL_SYSUTIL_REQUEST_EXITGAME

@@ -11,16 +11,6 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <timeapi.h>
-#include <synchapi.h>
-#include <tlhelp32.h>
-#include <psapi.h>
-#include <dxgi1_4.h>
-#else
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -36,7 +26,6 @@
 #include <linux/futex.h>
 #endif
 #include <sys/syscall.h>
-#endif
 
 u8* g_base = nullptr;
 u32 g_watch_line = getenv("F1CE_WATCH_LINE") ? (u32)strtoul(getenv("F1CE_WATCH_LINE"), nullptr, 16) & ~127u : 1;
@@ -198,10 +187,6 @@ void sleep_usec(u64 us) {
         } while (time_usec() < end);
         return;
     }
-#ifdef _WIN32
-    static const bool period = [] { timeBeginPeriod(1); return true; }();
-    (void)period;
-#endif
     std::this_thread::sleep_for(std::chrono::microseconds(us));
 }
 // Windows 11 stops honouring a process's 1 ms timer resolution once its window is fully covered or minimized, and may
@@ -209,22 +194,11 @@ void sleep_usec(u64 us) {
 // queue) then lasts a ~15.6 ms tick and the frame rate collapses while another program has the focus. The process opts
 // out of both at start-up (SetProcessInformation, ProcessPowerThrottling).
 void keep_full_speed_in_background() {
-#ifdef _WIN32
-    timeBeginPeriod(1);
-    struct { ULONG Version, ControlMask, StateMask; } s = {1, 0x1 | 0x4, 0};   // EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION: off
-    // (looked up: Windows 8+ only, and hidden by the SDK target version here)
-    using Fn = BOOL(WINAPI*)(HANDLE, int, void*, DWORD);
-    const Fn set_info = (Fn)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation");
-    const BOOL ok = set_info && set_info(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &s, sizeof(s));
-    LOG_I("power throttling: %s for this process (timer resolution kept in the background)", ok ? "off" : "not changed");
-#endif
 }
 // ---- blocking waits on guest memory lines (ppu_runtime.h)
 // (also the render queue, hle_gcm.cpp)
 void futex_wait(std::atomic<u32>* a, u32 expected, u32 timeout_ms) {
-#ifdef _WIN32
-    WaitOnAddress((volatile void*)a, &expected, sizeof(u32), timeout_ms);
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
     emscripten_futex_wait((volatile void*)a, expected, (double)timeout_ms);
 #else
     struct timespec ts = {(time_t)(timeout_ms / 1000), (long)(timeout_ms % 1000) * 1000000L};
@@ -232,9 +206,7 @@ void futex_wait(std::atomic<u32>* a, u32 expected, u32 timeout_ms) {
 #endif
 }
 void futex_wake_all(std::atomic<u32>* a) {
-#ifdef _WIN32
-    WakeByAddressAll((void*)a);
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
     emscripten_futex_wake((volatile void*)a, 0x7fffffff);
 #else
     syscall(SYS_futex, (u32*)a, FUTEX_WAKE_PRIVATE, 0x7fffffff, nullptr, nullptr, 0);
@@ -335,8 +307,17 @@ void line_wait_thread_exit() {
 // SPUs advance. Spin ~20 us (short waits keep their latency), then arm on the counters' lines and block; a pause of more
 // than 50 us between calls means a new wait. F1CE_SPIN_WAIT=1: the old spin with yields.
 static thread_local LineWait t_ppu_spin_w;
+// the main thread's time in waits, by kind (the 5 s pacing line, hle_gcm.cpp): what a frame waited for
+MainWaits g_main_waits;
+bool on_main_thread() {
+    static thread_local int m = -1;
+    if (m < 0) m = t_self && t_self->name == "main";
+    return m;
+}
+static thread_local u64 t_spin_t0 = 0;
 void ppu_spin_release() {
     if (t_ppu_spin_w.armed) line_wait_release(t_ppu_spin_w);
+    if (t_spin_t0) { g_main_waits.add(0, time_usec() - t_spin_t0); t_spin_t0 = 0; }
 }
 void ppu_spin(PPUContext& c) {
     static const bool old_spin = getenv("F1CE_SPIN_WAIT") != nullptr;
@@ -352,6 +333,7 @@ void ppu_spin(PPUContext& c) {
     if (now - last > 50) {
         if (w.armed) line_wait_release(w);
         start = now;
+        if (on_main_thread()) t_spin_t0 = now;
     }
     last = now;
     if (now - start < 20) {
@@ -364,7 +346,8 @@ void ppu_spin(PPUContext& c) {
         line_wait_arm(w, l0, l1);   // (the loop reads the counters once more before the next call blocks)
         return;
     }
-    line_wait_block(w, 1);
+    const bool woken = line_wait_block(w, 1);
+    if (t_spin_t0) (woken ? g_main_waits.woken : g_main_waits.timeouts).fetch_add(1, std::memory_order_relaxed);
     last = time_usec();
 }
 // Sleeps until time_usec() reaches t: a high-resolution timer for all but the last ~0.6 ms (its granularity on Windows is
@@ -372,38 +355,15 @@ void ppu_spin(PPUContext& c) {
 void sleep_until_precise(u64 t) {
     u64 now = time_usec();
     if (now >= t) return;
-#ifdef _WIN32
-    if (t - now > 700) {
-        static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
-        if (timer) {
-            LARGE_INTEGER due;
-            due.QuadPart = -(LONGLONG)(t - now - 600) * 10;
-            if (SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0)) WaitForSingleObject(timer, INFINITE);
-        } else {
-            sleep_usec(t - now - 2000 > 0 && t - now > 2500 ? t - now - 2000 : 0);
-        }
-    }
-#else
     if (t - now > 300) {
         struct timespec ts = {(time_t)((t - now - 200) / 1000000), (long)((t - now - 200) % 1000000) * 1000};
         nanosleep(&ts, nullptr);
     }
-#endif
     while (time_usec() < t) std::this_thread::yield();
 }
 
 // names host threads (debuggers, F1CE_THREAD_CPU)
 void set_thread_name(const char* name) {
-#ifdef _WIN32
-    using Fn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
-    static const Fn fn = (Fn)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetThreadDescription");
-    if (!fn) return;
-    wchar_t w[64];
-    int i = 0;
-    for (; name[i] && i < 63; i++) w[i] = (wchar_t)(unsigned char)name[i];
-    w[i] = 0;
-    fn(GetCurrentThread(), w);
-#else
     char n[16];   // (at most 15 characters)
     snprintf(n, sizeof(n), "%s", name);
 #ifndef __EMSCRIPTEN__   // wasm: no thread names
@@ -411,64 +371,11 @@ void set_thread_name(const char* name) {
 #else
     snprintf(t_host_name, sizeof(t_host_name), "%s", n);   // HOST_GUARD fatals name their host thread
 #endif
-#endif
 }
 
 // F1CE_THREAD_CPU=1: with the "cpu:" line, the cores used by each thread over the last window (threads above 2%); on Linux
 // on unless F1CE_THREAD_CPU=0
 void log_thread_cpu() {
-#ifdef _WIN32
-    static const bool on = getenv("F1CE_THREAD_CPU") != nullptr;
-    if (!on) return;
-    using Fn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
-    static const Fn get_desc = (Fn)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
-    static std::map<DWORD, u64> last;
-    static u64 last_wall = 0;
-    const u64 wall = time_usec();
-    const DWORD pid = GetCurrentProcessId();
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    THREADENTRY32 te{};
-    te.dwSize = sizeof(te);
-    std::vector<std::pair<double, std::string>> rows;
-    std::map<DWORD, u64> now;
-    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
-        if (te.th32OwnerProcessID != pid) continue;
-        HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
-        if (!h) continue;
-        FILETIME c, e, k, u;
-        if (GetThreadTimes(h, &c, &e, &k, &u)) {
-            auto us = [](const FILETIME& f) { return (((u64)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10; };
-            const u64 t = us(k) + us(u);
-            now[te.th32ThreadID] = t;
-            auto it = last.find(te.th32ThreadID);
-            if (last_wall && it != last.end()) {
-                const double cores = (double)(t - it->second) / (double)(wall - last_wall);
-                if (cores >= 0.02) {
-                    std::string name = "tid " + std::to_string(te.th32ThreadID);
-                    PWSTR d = nullptr;
-                    if (get_desc && SUCCEEDED(get_desc(h, &d)) && d && d[0]) {
-                        name.clear();
-                        for (PWSTR p = d; *p; p++) name += (char)*p;
-                    }
-                    if (d) LocalFree(d);
-                    rows.push_back({cores, name});
-                }
-            }
-        }
-        CloseHandle(h);
-    }
-    CloseHandle(snap);
-    last.swap(now);
-    if (last_wall) {
-        std::sort(rows.begin(), rows.end(), [](auto& a, auto& b) { return a.first > b.first; });
-        std::string s;
-        char b[96];
-        for (auto& [cores, name] : rows) { snprintf(b, sizeof(b), " %s %.2f", name.c_str(), cores); s += b; }
-        LOG_I("thread cpu:%s", s.c_str());
-    }
-    last_wall = wall;
-#else
     // on by default here (F1CE_THREAD_CPU=0: off): cheap, and the Deck runs are where it is needed
     static const bool on = !getenv("F1CE_THREAD_CPU") || getenv("F1CE_THREAD_CPU")[0] != '0';
     if (!on) return;
@@ -520,18 +427,10 @@ void log_thread_cpu() {
         LOG_I("thread cpu:%s", s.c_str());
     }
     last_wall = wall;
-#endif
 }
 
 u64 process_cpu_usec() {
-#ifdef _WIN32
-    FILETIME created, exited, kernel, user;
-    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
-    auto us = [](const FILETIME& f) { return (((u64)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10; };
-    return us(kernel) + us(user);
-#else
     return (u64)(clock() / (double)CLOCKS_PER_SEC * 1e6);
-#endif
 }
 
 // RAM of the process for the "mem:" line: resident (working set) and committed (private) memory, how much of each guest
@@ -546,87 +445,6 @@ std::string process_mem_report() {
     constexpr u32 PAGE = 4096, STEP = 16;
     std::string s;
     char b[160];
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS_EX pmc{};
-    pmc.cb = sizeof(pmc);
-    if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc))) return "unavailable";
-    snprintf(b, sizeof(b), "working set %.0f MB (peak %.0f), private %.0f MB (peak %.0f)", pmc.WorkingSetSize / 1048576.0,
-             pmc.PeakWorkingSetSize / 1048576.0, pmc.PrivateUsage / 1048576.0, pmc.PeakPagefileUsage / 1048576.0);
-    s = b;
-    static std::vector<PSAPI_WORKING_SET_EX_INFORMATION> q;
-    double guest = 0;
-    std::string per;
-    for (const auto& r : ranges) {
-        const u32 n = r.size / PAGE / STEP;
-        q.resize(n);
-        for (u32 i = 0; i < n; i++) q[i].VirtualAddress = gmem(r.base + i * PAGE * STEP);
-        if (!QueryWorkingSetEx(GetCurrentProcess(), q.data(), (DWORD)(n * sizeof(q[0])))) return s;
-        u32 res = 0;
-        for (u32 i = 0; i < n; i++) res += q[i].VirtualAttributes.Valid;
-        const double mb = (double)res * STEP * PAGE / 1048576.0;
-        guest += mb;
-        snprintf(b, sizeof(b), " %s %.0f", r.name, mb);
-        per += b;
-    }
-    snprintf(b, sizeof(b), " | guest resident ~%.0f MB (%s), host ~%.0f MB", guest, per.c_str() + 1,
-             pmc.WorkingSetSize / 1048576.0 - guest);
-    s += b;
-    static IDXGIFactory1* factory = [] {
-        IDXGIFactory1* f = nullptr;
-        return SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&f)) ? f : nullptr;
-    }();
-    // debug: F1CE_MEM_HEAPS=1 walks every heap of the process (slow: a hitch per line): bytes in use per heap (the CRT's
-    // is the process heap) and its allocation sizes that hold the most bytes
-    static const bool heaps = getenv("F1CE_MEM_HEAPS") != nullptr;
-    if (heaps) {
-        HANDLE hs[64];
-        const DWORD nh = std::min<DWORD>(GetProcessHeaps(64, hs), 64);
-        for (DWORD i = 0; i < nh; i++) {
-            std::map<size_t, std::pair<u64, u64>> by_size;   // rounded size -> count, bytes
-            u64 busy = 0, regions = 0;
-            PROCESS_HEAP_ENTRY e{};
-            if (!HeapLock(hs[i])) continue;
-            while (HeapWalk(hs[i], &e)) {
-                if (e.wFlags & PROCESS_HEAP_REGION) regions += e.Region.dwCommittedSize;
-                else if (e.wFlags & PROCESS_HEAP_ENTRY_BUSY) {
-                    busy += e.cbData;
-                    const size_t sz = e.cbData < 256 ? (e.cbData + 15) & ~15u : (size_t)1 << (64 - __builtin_clzll(e.cbData - 1));
-                    by_size[sz].first++;
-                    by_size[sz].second += e.cbData;
-                }
-            }
-            HeapUnlock(hs[i]);
-            if (busy < (8u << 20)) continue;
-            std::vector<std::pair<u64, size_t>> top;
-            for (auto& [sz, cb] : by_size) top.push_back({cb.second, sz});
-            std::sort(top.rbegin(), top.rend());
-            std::string t;
-            for (size_t k = 0; k < top.size() && k < 8; k++) {
-                snprintf(b, sizeof(b), " <=%zu: %.0f MB x%llu", top[k].second, top[k].first / 1048576.0,
-                         (unsigned long long)by_size[top[k].second].first);
-                t += b;
-            }
-            LOG_I("mem heap %p%s: %.0f MB in use, %.0f MB committed |%s", hs[i], hs[i] == GetProcessHeap() ? " (process)" : "",
-                  busy / 1048576.0, regions / 1048576.0, t.c_str());
-        }
-    }
-    IDXGIAdapter1* a = nullptr;
-    for (UINT i = 0; factory && factory->EnumAdapters1(i, &a) == S_OK; i++) {
-        IDXGIAdapter3* a3 = nullptr;
-        if (SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&a3))) {
-            DXGI_QUERY_VIDEO_MEMORY_INFO lo{}, nl{};
-            a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &lo);
-            a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nl);
-            if (lo.CurrentUsage + nl.CurrentUsage >= (16u << 20)) {   // (the adapters the game does not render on)
-                snprintf(b, sizeof(b), " | gpu %u: local %.0f MB (budget %.0f), shared %.0f MB", i, lo.CurrentUsage / 1048576.0,
-                         lo.Budget / 1048576.0, nl.CurrentUsage / 1048576.0);
-                s += b;
-            }
-            a3->Release();
-        }
-        a->Release();
-    }
-#else
     long rss = 0, hwm = 0, anon = 0;
     if (FILE* f = fopen("/proc/self/status", "r")) {
         char line[256];
@@ -654,7 +472,6 @@ std::string process_mem_report() {
     }
     snprintf(b, sizeof(b), " | guest resident ~%.0f MB (%s), host ~%.0f MB", guest, per.c_str() + 1, rss / 1024.0 - guest);
     s += b;
-#endif
     return s;
 }
 u64 ppu_timebase() {  // 79.8 MHz
@@ -672,8 +489,6 @@ static std::map<u32, u32> g_stack_blocks;
 static void commit(u32 addr, u32 size) {
 #if defined(__EMSCRIPTEN__)
     (void)addr; (void)size;   // wasm: linear memory below HOST_BASE is the guest window, always committed and zeroed
-#elif defined(_WIN32)
-    if (!VirtualAlloc(g_base + addr, size, MEM_COMMIT, PAGE_READWRITE)) fatal("commit %08x+%x failed", addr, size);
 #else
     if (mprotect(g_base + addr, size, PROT_READ | PROT_WRITE)) fatal("mprotect %08x+%x failed", addr, size);
 #endif
@@ -694,12 +509,8 @@ void init() {
     return;
 #endif
     const u64 span = 0x100000000ull + 0x10000;   // 4 GiB + guard
-#ifdef _WIN32
-    g_base = (u8*)VirtualAlloc(nullptr, span, MEM_RESERVE, PAGE_NOACCESS);
-#else
     void* p = mmap(nullptr, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     g_base = p == MAP_FAILED ? nullptr : (u8*)p;
-#endif
     if (!g_base) fatal("cannot reserve guest address space");
     commit(0x00010000, 0x10000000 - 0x10000);   // ELF image + main memory
     commit(0x10000000, 0x02000000);             // ELF data segment (ONLINE.BIN's ends at 0x110283E8)
@@ -761,20 +572,7 @@ void stack_free(u32 addr) {
     g_stack_blocks.erase(addr - 0x10000);
 }
 
-#ifdef _WIN32
-static LONG CALLBACK fault_handler(PEXCEPTION_POINTERS ep) {
-    auto* rec = ep->ExceptionRecord;
-    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
-    u8* addr = (u8*)rec->ExceptionInformation[1];
-    // host code offset relative to the image base, to look up in f1ce.map
-    unsigned long long rip_off = ep->ContextRecord->Rip - (unsigned long long)GetModuleHandleW(nullptr);
-    if (addr >= g_base && addr < g_base + 0x100010000ull)
-        fatal("guest memory fault: %s at guest address %08llx (host rip = image+0x%llx)",
-              rec->ExceptionInformation[0] ? "write" : "read", (unsigned long long)(addr - g_base), rip_off);
-    fatal("host access violation at %p (rip=%p)", (void*)addr, (void*)ep->ContextRecord->Rip);
-}
-static void install_fault_handler() { AddVectoredExceptionHandler(1, fault_handler); }
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 static void install_fault_handler() {}   // wasm: no signals; out-of-range accesses trap
 #else
 static void fault_handler(int, siginfo_t* si, void*) {
@@ -983,8 +781,13 @@ PPUThread* thread_create(u32 entry_opd, u64 arg, s32 prio, u32 stack_size, bool 
 }
 
 void place_thread(int kind);
+// live 'AsyncRender' threads (the game's loading-screen renderer): the boot turbo keeps vblanks at 59.94 Hz while one
+// runs, as its loader is on the critical path (hle_gcm.cpp vblank_thread)
+std::atomic<int> g_async_render_active{0};
 static void thread_body(PPUThread* t) {
     t_self = t;
+    const bool async_render = t->name == "AsyncRender";
+    if (async_render) g_async_render_active.fetch_add(1, std::memory_order_relaxed);
     set_thread_name(("ppu " + t->name).c_str());
     if (t->id == 0x01000000) { place_thread(1); raise_thread_priority(); }
     // a thread the game ranks well above main (Audio_Thread 100, AsyncRender 10; main is 1001) is not left below it: at
@@ -997,6 +800,7 @@ static void thread_body(PPUThread* t) {
         t->exit_status = e.status;
     }
     LOG_I("thread %08x '%s' exited (status %llx)", t->id, t->name.c_str(), (unsigned long long)t->exit_status);
+    if (async_render) g_async_render_active.fetch_sub(1, std::memory_order_relaxed);
     line_wait_thread_exit();
     {
         std::lock_guard lk(t->m);
@@ -1122,33 +926,12 @@ void start_profiler() {
 // help), and the flip label the vblank handler released was taken a vblank late every 0.25-0.5 s (30 fps average, 1% low
 // ~16 at Silverstone). F1CE_PIN=1 also gives the main PPU thread a core, F1CE_PIN=0 leaves all threads to the system.
 void place_thread(int kind) {
-#ifdef _WIN32
-    static const char* pin = getenv("F1CE_PIN");
-    DWORD_PTR proc_mask = 0, sys_mask = 0;
-    GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask);
-    const u32 n = proc_mask == sys_mask ? GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) : 0;   // (not with F1CE_CPUS)
-    if ((pin && pin[0] == '0') || n < 12 || n > 64 || (n & 1)) return;
-    const u64 all = n == 64 ? ~0ull : (1ull << n) - 1;
-    const bool only_rsx = !pin || pin[0] != '1';
-    if (only_rsx && kind == 1) return;
-    if (kind == 0) {
-        PROCESSOR_NUMBER p = {0, (BYTE)(n - 2), 0};
-        if (!SetThreadIdealProcessorEx(GetCurrentThread(), &p, nullptr)) LOG_W("place_thread: ideal processor not set");
-        return;
-    }
-    const u64 mask = kind == 1 ? 1ull << (n - 4) : all >> (only_rsx ? 2 : 4);
-    if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)mask)) LOG_W("place_thread: affinity not set");
-#endif
 }
 
 // Threads on the frame's critical path (the main PPU thread, SPURS task threads: main waits for their flags) run above
 // the SPU workers' priority, so on a machine with fewer cores than busy threads they are not queued behind a worker.
 // highest: the audio output thread, which sleeps nearly all the time but must wake on time. F1CE_PRIO=0: all at normal priority.
 void raise_thread_priority(bool highest) {
-#ifdef _WIN32
-    static const bool off = getenv("F1CE_PRIO") && getenv("F1CE_PRIO")[0] == '0';
-    if (!off) SetThreadPriority(GetCurrentThread(), highest ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL);
-#else
     // a lower nice value for this thread only; refused without CAP_SYS_NICE or an RLIMIT_NICE allowance (the usual
     // desktop and SteamOS case): then every thread stays at the same priority
     static const bool off = getenv("F1CE_PRIO") && getenv("F1CE_PRIO")[0] == '0';
@@ -1161,7 +944,6 @@ void raise_thread_priority(bool highest) {
         if (!warned.exchange(true)) LOG_I("thread priority: not raised (no permission), background threads lowered instead");
     }
 #endif
-#endif
 }
 
 // Threads off the frame's critical path (SPU workers, pipeline compile threads). Linux only: a higher nice value needs no
@@ -1169,29 +951,17 @@ void raise_thread_priority(bool highest) {
 // them on a machine with fewer cores than busy threads (Steam Deck: 5 SPU workers, main and the renderer on 4 cores / 8
 // threads). Windows: nothing, the critical threads are raised there instead. F1CE_PRIO=0: off.
 void lower_thread_priority(int nice) {
-#ifdef _WIN32
-    (void)nice;
-#else
     static const bool off = getenv("F1CE_PRIO") && getenv("F1CE_PRIO")[0] == '0';
 #ifdef __EMSCRIPTEN__
     (void)nice; (void)off;   // wasm: no thread priorities
 #else
     if (!off) setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), nice);
 #endif
-#endif
 }
 
 // Test aid: F1CE_CPUS=<n> runs the process on its first n logical processors (e.g. 8 for a 4-core / 8-thread machine such
 // as the Steam Deck; this one has two logical processors per core, so the first n are n / 2 cores).
 void limit_cpus() {
-#ifdef _WIN32
-    const char* e = getenv("F1CE_CPUS");
-    if (!e) return;
-    const int n = atoi(e);
-    if (n <= 0 || n >= 64) return;
-    if (SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)((1ull << n) - 1))) LOG_I("F1CE_CPUS: %d logical processors", n);
-    else LOG_W("F1CE_CPUS: affinity not set");
-#else
     const char* e = getenv("F1CE_CPUS");
     if (!e) return;
     const int n = atoi(e);
@@ -1204,164 +974,13 @@ void limit_cpus() {
     if (!sched_setaffinity(0, sizeof(set), &set)) LOG_I("F1CE_CPUS: %d logical processors", n);
     else LOG_W("F1CE_CPUS: affinity not set");
 #endif
-#endif
 }
 
 std::mutex g_prof_threads_mutex;
 std::set<u32> g_prof_threads;   // host thread ids the host profiler samples (SPU workers register themselves)
 void profile_register_thread() {
-#ifdef _WIN32
-    std::lock_guard lk(g_prof_threads_mutex);
-    g_prof_threads.insert(GetCurrentThreadId());
-#endif
 }
-#ifdef _WIN32
-// Profiling aid (F1CE_HOST_PROFILE=<seconds before start>): samples the host instruction pointer of every thread
-// of the process for 10 s and logs the hottest functions (resolved through the f1ce.map next to the exe).
-void start_host_profiler() {
-    const char* e = getenv("F1CE_HOST_PROFILE");
-    if (!e) return;
-    double delay = atof(e);
-    std::thread([delay] {
-        sleep_usec((u64)(delay * 1e6));
-        LOG_I("host profile: sampling for 10 s");
-        DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
-        std::map<u64, u64> hits;
-        std::map<u64, u64> dll_callers;   // samples outside the executable, by the first executable frame on the stack
-        u64 total = 0, end = time_usec() + 10000000;
-        u64 base = (u64)GetModuleHandleW(nullptr);
-        std::vector<HANDLE> sampled;
-        {
-            HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            THREADENTRY32 te{sizeof(te)};
-            for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
-                if (te.th32OwnerProcessID != pid || te.th32ThreadID == self) continue;
-                std::lock_guard lk(g_prof_threads_mutex);
-                if (!g_prof_threads.empty() && !g_prof_threads.count(te.th32ThreadID)) continue;
-                if (HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID)) sampled.push_back(h);
-            }
-            CloseHandle(snap);
-        }
-        while (time_usec() < end) {
-            for (HANDLE h : sampled) {
-                if (SuspendThread(h) != (DWORD)-1) {
-                    // no allocation while the thread is suspended: it may hold the CRT heap lock (the profiler
-                    // then deadlocked and never printed its results)
-                    CONTEXT c{};
-                    c.ContextFlags = CONTEXT_FULL;
-                    bool got = GetThreadContext(h, &c);
-                    u64 caller = 0;
-                    auto* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
-                    u64 image_size = nt->OptionalHeader.SizeOfImage;
-                    if (got) {
-                        CONTEXT u = c;
-                        for (int depth = 0; depth < 32 && u.Rip - base >= image_size; depth++) {
-                            DWORD64 img = 0;
-                            RUNTIME_FUNCTION* fe = RtlLookupFunctionEntry(u.Rip, &img, nullptr);
-                            if (!fe) { u.Rip = *(DWORD64*)u.Rsp; u.Rsp += 8; continue; }   // leaf function
-                            void* hd = nullptr;
-                            DWORD64 est = 0;
-                            RtlVirtualUnwind(UNW_FLAG_NHANDLER, img, u.Rip, fe, &u, &hd, &est, nullptr);
-                            if (!u.Rip) break;
-                        }
-                        if (c.Rip - base >= image_size && u.Rip - base < image_size) caller = u.Rip - base;
-                    }
-                    ResumeThread(h);
-                    if (got) {
-                        hits[c.Rip - base]++;
-                        total++;
-                        if (caller) dll_callers[caller]++;
-                    }
-                }
-            }
-            Sleep(1);
-        }
-        for (HANDLE h : sampled) CloseHandle(h);
-        LOG_I("host profile: %llu samples", (unsigned long long)total);
-        // resolve: map file lines "address size align out in symbol" (symbols are the lines with 4+ fields)
-        std::vector<std::pair<u64, std::string>> syms;
-        std::string map_path = "f1ce.map";   // the map the linker wrote next to this exe (build-win, build-pgo, ...)
-        {
-            char path[MAX_PATH];
-            DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
-            std::string s = n && n < MAX_PATH ? std::string(path, n) : std::string();
-            if (size_t slash = s.find_last_of("\\/"); slash != std::string::npos) map_path = s.substr(0, slash + 1) + "f1ce.map";
-        }
-        if (FILE* f = fopen(map_path.c_str(), "r")) {
-            char line[1024];
-            while (fgets(line, sizeof(line), f)) {
-                unsigned long long a, sz;
-                unsigned al;
-                int n = 0;
-                if (sscanf(line, "%llx %llx %u%n", &a, &sz, &al, &n) == 3) {
-                    const char* p = line + n;
-                    while (*p == ' ' || *p == '\t') p++;
-                    if (*p && *p != '.' && *p != '<' && strncmp(p, "C:", 2) != 0) {
-                        std::string nm(p);
-                        while (!nm.empty() && (nm.back() == '\n' || nm.back() == '\r')) nm.pop_back();
-                        syms.push_back({a - 0x1000 + 0x1000, nm});
-                    }
-                }
-            }
-            fclose(f);
-        }
-        std::sort(syms.begin(), syms.end());
-        std::map<std::string, u64> by_fn;
-        u64 image_end = syms.empty() ? 0 : syms.back().first + 0x10000;
-        for (auto& [rva, n] : hits) {
-            std::string nm;
-            if (rva >= image_end) {   // outside the executable: name the module (system DLLs: waits, yields, copies)
-                HMODULE mod = nullptr;
-                char path[MAX_PATH] = "?";
-                if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                       (LPCSTR)(rva + base), &mod))
-                    GetModuleFileNameA(mod, path, sizeof(path));
-                const char* slash = strrchr(path, '\\');
-                nm = std::string("[dll] ") + (slash ? slash + 1 : path);
-            } else {
-                auto it = std::upper_bound(syms.begin(), syms.end(), std::make_pair(rva, std::string("\xff")));
-                nm = it == syms.begin() ? "?" : std::prev(it)->second;
-            }
-            by_fn[nm.substr(0, 90)] += n;
-        }
-        std::vector<std::pair<u64, std::string>> v;
-        for (auto& [k, n] : by_fn) v.push_back({n, k});
-        std::sort(v.rbegin(), v.rend());
-        for (size_t i = 0; i < v.size() && i < 40; i++)
-            LOG_I("host profile %5.1f%% %s", 100.0 * v[i].first / std::max<u64>(total, 1), v[i].second.c_str());
-        {   // where the time outside the executable comes from
-            std::map<std::string, u64> by_caller;
-            for (auto& [rva, n] : dll_callers) {
-                auto it = std::upper_bound(syms.begin(), syms.end(), std::make_pair(rva, std::string("ÿ")));
-                by_caller[(it == syms.begin() ? std::string("?") : std::prev(it)->second).substr(0, 90)] += n;
-            }
-            std::vector<std::pair<u64, std::string>> w;
-            for (auto& [k, n] : by_caller) w.push_back({n, k});
-            std::sort(w.rbegin(), w.rend());
-            for (size_t i = 0; i < w.size() && i < 15; i++)
-                LOG_I("host profile dll time from %5.1f%% %s", 100.0 * w[i].first / std::max<u64>(total, 1), w[i].second.c_str());
-            std::vector<std::pair<u64, u64>> top;
-            for (auto& [rva, n] : dll_callers) top.push_back({n, rva});
-            std::sort(top.rbegin(), top.rend());
-            for (size_t i = 0; i < top.size() && i < 10; i++)
-                LOG_I("host profile dll caller rva %llx %5.2f%%", (unsigned long long)top[i].second, 100.0 * top[i].first / std::max<u64>(total, 1));
-        }
-        // hottest single addresses (for disassembly when a symbol hides static helpers)
-        std::vector<std::pair<u64, u64>> top;
-        for (auto& [rva, n] : hits) if (rva < image_end) top.push_back({n, rva});
-        std::sort(top.rbegin(), top.rend());
-        for (size_t i = 0; i < top.size() && i < 25; i++)
-            LOG_I("host profile rva %llx %5.2f%%", (unsigned long long)top[i].second, 100.0 * top[i].first / std::max<u64>(total, 1));
-        if (getenv("F1CE_HOST_PROFILE_DUMP"))   // every sampled address: host_profile_hits.txt (rva, samples)
-            if (FILE* f = fopen("host_profile_hits.txt", "w")) {
-                for (auto& [n, rva] : top) fprintf(f, "%llx %llu\n", (unsigned long long)rva, (unsigned long long)n);
-                fclose(f);
-            }
-    }).detach();
-}
-#else
 void start_host_profiler() {}
-#endif
 
 // Debug aid: periodically dumps where every guest thread is (racy snapshot, diagnostics only).
 void start_watchdog(u32 period_s) {
@@ -1518,3 +1137,52 @@ void hle_call(PPUContext& c, u32 idx) {
               g_imports[idx].name, (unsigned long long)c.r[3], (unsigned long long)c.r[4]);
     c.r[3] = 0;
 }
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <emscripten/threading.h>
+#include <wasm_simd128.h>
+// PowerPC's fmadd family is fused. wasm has no scalar FMA, so libc's fma() emulates it with 128-bit integers (about a
+// fifth of one core of a race). When both factors fit a float (nearly every guest call is single precision) their
+// product is exact in a double, so one rounded add is the fused result, bit for bit. Linked with -Wl,--wrap=fma.
+extern "C" double __real_fma(double, double, double);
+extern "C" double __wrap_fma(double a, double c, double b) {
+    if (__builtin_expect((double)(float)a == a && (double)(float)c == c, 1)) return a * c + b;
+    return __real_fma(a, c, b);
+}
+
+// libc's memcmp compares a word per step in wasm (a byte when unaligned), and the renderer compares uniforms and state
+// on every draw: 16 bytes a step with SIMD, 64 on long ranges. Same result as libc's (the first differing bytes).
+extern "C" __attribute__((no_builtin("memcmp", "bcmp"))) int memcmp(const void* a, const void* b, size_t n) {
+    const u8 *x = (const u8*)a, *y = (const u8*)b;
+    for (; n >= 64; x += 64, y += 64, n -= 64) {
+        v128_t d = wasm_v128_xor(wasm_v128_load(x), wasm_v128_load(y));
+        for (u32 k = 16; k < 64; k += 16) d = wasm_v128_or(d, wasm_v128_xor(wasm_v128_load(x + k), wasm_v128_load(y + k)));
+        if (wasm_v128_any_true(d)) break;   // (the 16-byte steps below find the byte)
+    }
+    for (; n >= 16; x += 16, y += 16, n -= 16) {
+        const u32 same = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(x), wasm_v128_load(y)));
+        if (same != 0xFFFF) { const u32 i = __builtin_ctz(~same); return x[i] - y[i]; }
+    }
+    for (; n; x++, y++, n--) if (*x != *y) return *x - *y;
+    return 0;
+}
+// std::this_thread::yield() does nothing in a worker, so every wait loop of the runtime (and the guest's own yields)
+// burned a core. One definition for all of them: a short spin for the hand-offs, then a real sleep.
+// F1CE_YIELD=0: the old spin.
+extern "C" int sched_yield(void) {
+    static const bool on = !(getenv("F1CE_YIELD") && atoi(getenv("F1CE_YIELD")) == 0);
+    static thread_local u32 n = 0;
+    static thread_local double last = 0;
+    if (!on || emscripten_is_main_browser_thread()) return 0;
+    // Check the clock only once per 32-call spin batch (and once per sleep): calling emscripten_get_now() on every
+    // yield crossed the wasm->JS boundary tens of thousands of times/s and made _emscripten_get_now #1 in prof_q (15.3%).
+    if (n < 32 && ++n < 32) return 0;
+    const double now = emscripten_get_now();
+    if (now - last > 0.25) { last = now; n = 1; return 0; }   // ms: a new wait, not a tight spin
+    last = now;
+    static int never = 0;
+    __builtin_wasm_memory_atomic_wait32(&never, 0, 20000);   // ns
+    return 0;
+}
+#endif

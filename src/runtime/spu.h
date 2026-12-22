@@ -194,6 +194,11 @@ struct SPUThread {
             if (blocks_on) ls_written(lsa, n);
             return;
         }
+        // a long transfer onto lines without decoded code (nearly every data buffer): one bulk copy
+        if (n >= 512 && !memchr(&line_code[lsa >> 7], true, ((lsa + n - 1) >> 7) - (lsa >> 7) + 1)) {
+            memcpy(ls + lsa, p, n);
+            return;
+        }
         // per line: a binary that shares lines with the previous one keeps the blocks on those lines
         while (n) {
             u32 k = std::min(n, 128 - (lsa & 127)), l = lsa >> 7;

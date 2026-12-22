@@ -1,6 +1,6 @@
 path	state	regions
 src/.gitignore	modified	out/; generated_online/
-src/CMakeLists.txt	modified	project; endif; set; target_include_directories; target_compile_options; if; function
+src/CMakeLists.txt	modified	project; set; endif; target_include_directories; target_compile_options; if; function
 src/GEOMETRY_HLE_HANDOFF.md	dropped	-
 src/GEOMETRY_JOB.md	dropped	-
 src/PROGRESS.md	dropped	-
@@ -71,10 +71,10 @@ src/pgo/f1ce_llvm22.profdata	dropped	-
 src/pit_input.txt	dropped	-
 src/runtime/ai_skill.cpp	same	-
 src/runtime/car_log.cpp	modified	(top)
-src/runtime/core.cpp	modified	(top); watch_store; t_self; log_msg; futex_wait; futex_wake_all; line_wait_thread_exit; ppu_spin; set_thread_name; commit; init; install_fault_handler; gstr_write; thread_body; raise_thread_priority; lower_thread_priority; limit_cpus; start_watchdog
+src/runtime/core.cpp	modified	(top); watch_store; t_self; log_msg; sleep_usec; keep_full_speed_in_background; futex_wait; futex_wake_all; line_wait_thread_exit; ppu_spin; sleep_until_precise; set_thread_name; log_thread_cpu; process_cpu_usec; process_mem_report; commit; init; stack_free; gstr_write; place_thread; thread_body; raise_thread_priority; lower_thread_priority; limit_cpus; profile_register_thread; start_host_profiler; start_watchdog; hle_call
 src/runtime/flags_known.inc	ours	-
-src/runtime/fs.cpp	modified	(top); stdfs; enum : s32; struct File; write_stat; fs_host_path; open; read; write; lseek; stat; fstat; opendir; mkdir; rename; rmdir; truncate; ftruncate
-src/runtime/geom_native_job.cpp	modified	(top); geom_nj_kept
+src/runtime/fs.cpp	modified	(top); stdfs; enum : s32; struct File; write_stat; fs_host_path; namespace fs; open; read; write; close; lseek; stat; fstat; opendir; mkdir; rename; rmdir; truncate; ftruncate
+src/runtime/geom_native_job.cpp	modified	(top); decline; geom_nj_kept
 src/runtime/geom_op0.cpp	modified	(top); struct Op0
 src/runtime/geom_skin_job.cpp	modified	(top); t_skip_pos; sat4
 src/runtime/grid.cpp	dropped	-
@@ -86,15 +86,15 @@ src/runtime/hle_camera.cpp	modified	(top); playercam_update_hook
 src/runtime/hle_cubemap.cpp	modified	g_interval; cube_scene_hook
 src/runtime/hle_discord.cpp	dropped	-
 src/runtime/hle_environment.cpp	dropped	-
-src/runtime/hle_frontend.cpp	modified	(top); kLuaLoadBuffer; canShowQuit; end; patchLifecycle; patchMenu; patchNavigation; g_log; g_print; patch_source; guest_string; run_lua; lua_script_loaded; lua_script_ran; lua_throw_hook; lua_os_getenv_hook; lua_print_hook
-src/runtime/hle_gcm.cpp	modified	(top); set_thread_name; std::atomic<u32> g_rsx_acquire_ea; rq_upload; render_loop; flush_pending; rsx_parse; rsx_thread; io_offset_to_ea; put_written; rsx_ref_wait
+src/runtime/hle_frontend.cpp	modified	(top); kLuaLoadBuffer; canShowQuit; end; patchLifecycle; patchMenu; patchNavigation; g_log; g_print; patch_source; guest_string; run_lua; lua_script_loaded; lua_script_ran; lua_throw_hook; lua_os_exit_hook; lua_os_getenv_hook; lua_print_hook
+src/runtime/hle_gcm.cpp	modified	(top); set_thread_name; log_thread_cpu; extern u32 g_ticks_per_frame_ea; std::atomic<u32> g_rsx_acquire_ea; pace_ticks; log_cpu_use; log_frame_pacing; RQ_UPLOAD; g_rq_pos; render_method; rq_wait_tail; rq_drain; rq_upload; render_loop; g_npending; exec_method; g_nop_run; count_nop; rsx_parse; rsx_thread; vblank_thread; io_offset_to_ea; put_written; rsx_ref_wait
 src/runtime/hle_geom.cpp	modified	(top); geom_op_prof; struct Queue; nj_handler; std::atomic<u64> g_jobs; struct Pool; bigger_block; job_queue_hook; geom_hle_add; geom_hle_run; geom_hle_dump; geom_hle_report
 src/runtime/hle_gfxopts.cpp	modified	crowd_hook; car_lod_hook
 src/runtime/hle_handling.cpp	same	-
 src/runtime/hle_joblist.cpp	same	-
 src/runtime/hle_lzss.cpp	ours	-
 src/runtime/hle_mfd.cpp	modified	mfd_mode; mfd_controller_tick; mfd_key_abs; mfd_pad_filter
-src/runtime/hle_misc.cpp	modified	HLE_FUNC(cellPadGetInfo); quick_race_overrides; HLE_FUNC(cellPadGetData); HLE_FUNC(cellPadSetSensorMode)
+src/runtime/hle_misc.cpp	modified	HLE_FUNC(cellPadGetInfo); quick_race_overrides; HLE_FUNC(cellPadGetData); HLE_FUNC(cellPadSetSensorMode); HLE_FUNC(cellSysutilCheckCallback)
 src/runtime/hle_net.cpp	modified	(top); sysutil_post_event; kDefaultPort; is_broadcast; recv_all; frame; send_frame; room_member; room_start; struct Net; deliver; send_packet; room_reader; join_room; env_or; net_init_once; write_addr; HLE_FUNC(socket); HLE_FUNC(socketclose); do_recv; HLE_FUNC(sceNpUtilCmpNpId)
 src/runtime/hle_online_qa.cpp	ours	-
 src/runtime/hle_penalties.cpp	same	-
@@ -102,20 +102,20 @@ src/runtime/hle_physics.cpp	modified	shake_frame_probe; wheel_update_hook
 src/runtime/hle_quickrace.cpp	modified	(top); parse; set_string; get_string; quick_race_overrides
 src/runtime/hle_replay.cpp	same	-
 src/runtime/hle_rumble.cpp	same	-
-src/runtime/hle_savedata.cpp	modified	(top); g_scratch; epoch_seconds; dir_info; list_dirs; run_dir; run_list; run_auto; run_delete
+src/runtime/hle_savedata.cpp	modified	(top); g_scratch; epoch_seconds; dir_info; list_dirs; run_dir; run_list; run_auto; run_delete; namespace; logged; HLE_FUNC(cellSaveDataListSave); HLE_FUNC(cellSaveDataAutoSave); HLE_FUNC(cellSaveDataDelete)
 src/runtime/hle_skipfn.cpp	same	-
-src/runtime/hle_spurs.cpp	modified	g_worker_wid; struct Workload; struct SpursState; SpursState g_sp; std::atomic<u64> g_worker_busy[8]; others_waiting; spu_worker; spurs_workers_on_queue; spurs_watchdog_report; HLE_FUNC(cellSpursGetInfo); HLE_FUNC(cellSpursAddWorkload); g_task_idle; task_thread; start_task; queue_op
+src/runtime/hle_spurs.cpp	modified	g_worker_wid; std::mutex g_spurs_mutex; struct Workload; struct SpursState; SpursState g_sp; std::atomic<u64> g_worker_busy[8]; others_waiting; spu_worker; spurs_workers_on_queue; spurs_watchdog_report; HLE_FUNC(cellSpursGetInfo); HLE_FUNC(cellSpursAddWorkload); dump_flag_stall; g_task_idle; task_thread; start_task; HLE_FUNC(cellSpursCreateTask); flag_wait; queue_op
 src/runtime/hle_sys.cpp	modified	(top); HLE_FUNC(sys_ppu_thread_exit); HLE_FUNC(sys_game_process_exitspawn); struct LwMutex; lw_get; HLE_FUNC(sys_lwmutex_create); HLE_FUNC(sys_lwmutex_destroy); HLE_FUNC(sys_lwmutex_lock); HLE_FUNC(sys_mempool_create); HLE_FUNC(cellSysmoduleLoadModule)
 src/runtime/hle_usbd.cpp	modified	usbd_thread
-src/runtime/host.h	modified	(top); struct PadState; init
-src/runtime/host_null.cpp	modified	init
+src/runtime/host.h	modified	(top); struct PadState; init; audio_queued_ms; present; gl_begin; gl_swap; gl_drawable_size
+src/runtime/host_null.cpp	modified	init; audio_queued_ms; gl_begin; gl_swap; gl_drawable_size
 src/runtime/host_sdl.cpp	dropped	-
 src/runtime/host_web.cpp	ours	-
 src/runtime/input_config.h	same	-
-src/runtime/kernel.h	modified	(top); extern bool g_log_trace; extern std::atomic<bool> g_rsx_starting; USER_SIZE; RSX_LOCAL_SIZE; readable
+src/runtime/kernel.h	modified	(top); extern bool g_log_trace; extern std::atomic<bool> g_rsx_starting; namespace mem; RSX_LOCAL_SIZE; readable; extern std::atomic<u64> g_main_sleep_pos; prof_usec
 src/runtime/lineup.cpp	dropped	-
 src/runtime/loader.cpp	modified	(top); load_elf; spawn_sibling; limit_cpus; main
-src/runtime/lv2.cpp	modified	mutex_unlock; struct Cond; timer_thread; SYS(cond_wait); SYS(cond_signal); SYS(cond_signal_all)
+src/runtime/lv2.cpp	modified	mutex_unlock; struct Cond; timer_thread; SYS(cond_wait); SYS(cond_signal); SYS(cond_signal_all); MainSleep g_main_sleeps[256]; SYS(timer_usleep)
 src/runtime/lv2_fs.h	modified	stat
 src/runtime/mods.cpp	dropped	-
 src/runtime/mods.h	dropped	-
@@ -125,19 +125,19 @@ src/runtime/ppu_runtime.h	modified	(top); s64; extern u8* g_base; gmem; ld8; wat
 src/runtime/practice_ghost.cpp	ours	-
 src/runtime/practice_ghost.h	ours	-
 src/runtime/rsx.cpp	modified	(top); init; zpass_service
-src/runtime/rsx.h	modified	namespace rsx; hud_rect
-src/runtime/rsx_common.cpp	modified	(top); g_vtx_gpu; g_shader_vk; mem_fingerprint; mem_mark_rendered; masked_assign; vp_src; translate_vp; translate_fp; shader_cache_dir; db_record; load_program_db; aniso_want; trilinear_filter; zpass_value; method_2d_inline; nv0039_transfer
-src/runtime/rsx_common.h	modified	mem_mark_rendered; extern bool g_vtx_gpu; db_record; extern bool g_shader_vk
-src/runtime/rsx_draw_shared.inl	modified	struct IdxEntry; std::unordered_map<u64, IdxRegion> g_idx_regions; template <class V> struct PtrCache; PtrCache<IdxRegion> g_idx_regions_ptr; evict_slice; evict_index_caches; setup_attrs_gpu; gather_indices
-src/runtime/rsx_gl.cpp	modified	(top); gfx_skip_program; namespace; load_gl; struct Surface; g_square_write_seq; srgb_write; g_bound_tex; bind_tex2d; delete_tex; std::unordered_map<u64, Surface> g_surface_spare; get_surface; msaa_samples; ensure_ms; resolve_ms; get_depth; dump_surface; write_back_pending; write_back_start; bind_target; struct Program; uniform_cached; std::unordered_map<u64, std::pair<GLuint, FPInfo; g_compile_us; start_preload; g_start_us; setup_program; keep_programs; g_vp_gen; precompile_programs; get_program; struct VtxEntry; std::unordered_map<u64, VtxEntry> g_vtx_cache; arena; heap_end_frame; struct RegionEntry; std::unordered_map<u64, RegionEntry> g_regions; std::unordered_map<u64, TexEntry> g_textures; evict_textures; tex_gpu; upload_texture; cube_texture; upload_vertex_texture; wrap_mode; struct StreamRing; ring_init; ring_alloc; heap_init; g_idx_rebind; iarena_init; iring_alloc; idx_stream; idx_store; convert_attr; heap_copy_begin; RING_SEG; apply_state; draw; clear; gl_init_once; method_2d; struct ZPassState; zpass_query; zpass_close_span; zpass_enable; zpass_resolve; present_pass; overlay_pass; report; upload_words; method; flip
+src/runtime/rsx.h	modified	namespace rsx; hud_rect; void
+src/runtime/rsx_common.cpp	modified	(top); std::vector<Range> g_array_ranges, g_index_range; mem_fingerprint; mem_mark_rendered; scaled_glsl; progress_label; masked_assign; vp_src; array_size; translate_vp; g_fp_stop_here; translate_fp; shader_cache_dir; hash_words; hash_fp; db_record; load_program_db; index_minmax; aniso_want; trilinear_filter; zpass_value; half_to_float; method_2d_inline; nv0039_transfer
+src/runtime/rsx_common.h	modified	(top); mem_mark_rendered; scaled_s; extern std::vector<Range> g_array_ranges, g_inde; extern bool g_vtx_gpu; hash_words; db_record; srgb_output; nv0039_transfer; present_glsl
+src/runtime/rsx_draw_shared.inl	modified	(top); struct IdxEntry; lists; std::unordered_map<u64, IdxRegion> g_idx_regions; template <class V> struct PtrCache; PtrCache<IdxEntry> g_idx_cache_ptr; PtrCache<IdxRegion> g_idx_regions_ptr; evict_slice; evict_index_caches; evict_raw_regions; shared_mem_report; gather_indices
+src/runtime/rsx_gl.cpp	modified	(top); gfx_skip_program; zpass_service; namespace; load_gl; struct Surface; g_square_write_seq; g_active_unit; bind_tex2d; delete_tex; debug; std::unordered_map<u64, Surface> g_surface_spare; get_surface; msaa_samples; ensure_ms; resolve_ms; resolve_for; get_depth; dump_surface; write_back_pending; write_back_start; bind_target; struct Program; uniform_cached; std::unordered_map<u64, std::pair<GLuint, FPInfo; g_compile_us; g_start_us; setup_program; start_compile_thread; progress_bar; keep_programs; precompile_programs; get_program; struct VtxEntry; std::unordered_map<u64, VtxEntry> g_vtx_cache; GLintptr g_attr_off[16]; struct RegionEntry; std::unordered_map<u64, RegionEntry> g_regions; evict_buffers; std::unordered_map<u64, TexEntry> g_textures; evict_textures; upload_texture; cube_texture; upload_vertex_texture; wrap_mode; g_vao; idx_stream; convert_attr; RING_SEG; apply_state; draw; clear; init; gl_init_once; method_2d; struct ZPassState; zpass_query; zpass_close_span; zpass_enable; zpass_resolve; present_pass; overlay_pass; report; upload_words; method; flip
 src/runtime/rsx_null.cpp	modified	(top); namespace rsx
 src/runtime/rsx_vk.cpp	dropped	-
 src/runtime/rsx_vk_spirv.cpp	dropped	-
-src/runtime/self_decrypt.cpp	same	-
+src/runtime/self_decrypt.cpp	modified	read_file
 src/runtime/self_decrypt.h	same	-
-src/runtime/spu.cpp	modified	(top); dma_count; SPUThread::dma; SPUThread::run_list
-src/runtime/spu.h	same	-
-src/runtime/spu_ops.h	modified	(top); I8(u32); struct SpuLocal; OP(selb); shufb_v; OP(hlgti); sat4; OP(csflt); OP(cuflt)
+src/runtime/spu.cpp	modified	(top); pc_log; SPUThread::run_until; putllc_store; dma_count; SPUThread::dma; SPUThread::run_list; geom_op_enter
+src/runtime/spu.h	modified	struct SPUThread
+src/runtime/spu_ops.h	modified	(top); I8(u32); struct SpuLocal; OP(selb); shufb_v; OP(rotmahi); qrot; OP(rotqmbybi); OP(hlgti); sat4; OP(csflt); OP(cuflt)
 src/runtime/spu_pm.cpp	modified	spurs_workers_on_queue; wait_jobs
 src/runtime/tt_probe.cpp	ours	-
 src/runtime/vmx.h	modified	(top); F(const); lvx; stvx; lvlx; lvrx; vsel; vnmsubfp; vminfp; vctsxs; vctuxs; vsumsws; vperm; vsldoi; vmrghw; vmrglw; vmrglb
@@ -149,22 +149,22 @@ src/runtime/wheel_joys.h	dropped	-
 src/runtime/wheel_sdl.cpp	dropped	-
 src/tools/blender_decals.py	dropped	-
 src/tools/content_manager.py	dropped	-
-src/tools/dbg_runs.sh	same	-
+src/tools/dbg_runs.sh	dropped	-
 src/tools/deck_bench.sh	dropped	-
 src/tools/dynamics.py	dropped	-
 src/tools/entities.py	dropped	-
-src/tools/flicker_check.py	same	-
-src/tools/frames_to_png.py	same	-
+src/tools/flicker_check.py	dropped	-
+src/tools/frames_to_png.py	dropped	-
 src/tools/functions.py	same	-
-src/tools/gif_frames.py	same	-
+src/tools/gif_frames.py	dropped	-
 src/tools/gtf.py	dropped	-
-src/tools/img_compare.py	same	-
-src/tools/img_side_by_side.py	same	-
+src/tools/img_compare.py	dropped	-
+src/tools/img_side_by_side.py	dropped	-
 src/tools/linux_sysroot.py	dropped	-
-src/tools/luadis.py	same	-
-src/tools/menu_test.sh	same	-
+src/tools/luadis.py	dropped	-
+src/tools/menu_test.sh	dropped	-
 src/tools/nid_names.txt	same	-
-src/tools/peek.py	same	-
+src/tools/peek.py	dropped	-
 src/tools/pgo_train.sh	dropped	-
 src/tools/pkgconfig.py	dropped	-
 src/tools/ppc.py	same	-
@@ -187,11 +187,24 @@ src/wasm/data.cmake	ours	-
 src/wasm/data_boot.js	ours	-
 src/wasm/data_index.cpp	ours	-
 src/wasm/data_index.h	ours	-
-src/wasm/data_probe.cpp	ours	-
 src/wasm/data_range.cpp	ours	-
 src/wasm/data_range.h	ours	-
 src/wasm/index.html	ours	-
 src/wasm/online_warm.json	ours	-
 src/wasm/pre_node.js	ours	-
 src/wasm/pre_web.js	ours	-
+src/wasm/public/coi-sw.js	ours	-
+src/wasm/public/favicon-48.png	ours	-
+src/wasm/public/favicon-96.png	ours	-
+src/wasm/public/favicon.ico	ours	-
+src/wasm/public/icon-180.png	ours	-
+src/wasm/public/icon-192.png	ours	-
+src/wasm/public/icon-512.png	ours	-
+src/wasm/public/llms.txt	ours	-
+src/wasm/public/load.webp	ours	-
+src/wasm/public/og.jpg	ours	-
+src/wasm/public/robots.txt	ours	-
+src/wasm/public/site.webmanifest	ours	-
+src/wasm/public/sitemap.xml	ours	-
 src/wasm/seed_profiles.json	ours	-
+src/wasm/shader_seed.bin.br	ours	-

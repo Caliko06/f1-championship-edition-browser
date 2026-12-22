@@ -140,7 +140,7 @@ static void pc_log(SPUThread& s) {
     u32 r2 = s.pref(2) & 0x3FFF0;
     char line[260];
     u32 m = s.pref(14) & ~15u;
-    bool mem_ok = m >= 0x30000000 && m < 0x3A000000;   // user heap range in use (avoid probing unmapped pages)
+    bool mem_ok = m >= mem::USER_BASE && m < mem::USER_BASE + mem::USER_SIZE;   // user heap range in use (avoid probing unmapped pages)
     snprintf(line, sizeof(line), "%05x: r2=%05x r3=%05x r14=%05x r80=%05x [r2]=%08x %08x %08x %08x mem[r14]=%08x %08x %08x %08x", s.pc,
              s.pref(2), s.pref(3), s.pref(14), s.pref(80), s.ls32(r2), s.ls32(r2 + 4), s.ls32(r2 + 8), s.ls32(r2 + 12),
              mem_ok ? ld32(m) : 0, mem_ok ? ld32(m + 4) : 0, mem_ok ? ld32(m + 8) : 0, mem_ok ? ld32(m + 12) : 0);
@@ -439,18 +439,19 @@ void SPUThread::run_until(u32 stop) {
                 continue;
             }
         }
-        const u64 t0 = __rdtsc();
+        static const bool timed = timing_stats();
+        const u64 t0 = timed ? __rdtsc() : 0;
         Block* b = find_block(pc);
         st_slow++;
         if (!b || (b->checked != region_writes[b->home] && b->ver_sum != block_ver(*b))) {
-            const u64 t1 = __rdtsc();
+            const u64 t1 = timed ? __rdtsc() : 0;
             b = build_block(pc);
             st_build++;
-            st_build_tsc += __rdtsc() - t1;
+            if (timed) st_build_tsc += __rdtsc() - t1;
         }
         const u64 epoch = region_writes[b->home];
         b->checked = epoch;
-        st_slow_tsc += __rdtsc() - t0;
+        if (timed) st_slow_tsc += __rdtsc() - t0;
         // debug: F1CE_SPU_VERIFY=1 runs every block through this path and compares it with the LS
         static const bool verify = getenv("F1CE_SPU_VERIFY") != nullptr;
         if (__builtin_expect(verify, 0))
@@ -505,11 +506,13 @@ static bool putllc_store(u8* line, const u8* old_data, const u8* new_data) {
     u64 o[16], v[16];
     memcpy(o, old_data, 128);
     memcpy(v, new_data, 128);
-    for (int i = 0; i < 16; i++) {
+    // highest doubleword first (LBP d1b4976, lesson SPU-05): a reader scanning up from the line start never pairs a new
+    // low word (index, lock) with stale higher words
+    for (int i = 15; i >= 0; i--) {
         if (o[i] == v[i]) continue;
         u64 expect = o[i];
         if (__atomic_compare_exchange_n(&d[i], &expect, v[i], false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue;
-        for (int j = i - 1; j >= 0; j--) {
+        for (int j = i + 1; j < 16; j++) {
             u64 mine = v[j];
             if (o[j] != v[j]) __atomic_compare_exchange_n(&d[j], &mine, o[j], false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
         }
@@ -668,7 +671,7 @@ void SPUThread::dma(u32 cmd) {
             snprintf(fn, sizeof(fn), "spu_fault_%d.ls", dumps.load());
             if (FILE* f = fopen(fn, "wb")) { fwrite(ls, 1, 0x40000, f); fclose(f); }
             u32 line = gpr[81].w[3] & ~127u;
-            if (line >= 0x10000 && line < 0x40000000)
+            if (line >= 0x10000 && line < mem::RSX_LOCAL)
                 for (u32 k = 0; k < 64; k += 16)
                     LOG_E("  mem[r81+%02x] %08x %08x %08x %08x   ls[1e000+%02x] %08x %08x %08x %08x", k, ld32(line + k),
                           ld32(line + k + 4), ld32(line + k + 8), ld32(line + k + 12), k, ls32(0x1e000 + k),
@@ -764,7 +767,12 @@ void SPUThread::dma(u32 cmd) {
                 std::lock_guard lk(atomic_lock(ea));
                 ea &= ~127u;
                 if (!guest_write_ok(ea, 128, "SPU putlluc")) break;
-                memcpy(gmem(ea), ls + (lsa & 0x3FF80), 128);
+                {   // highest doubleword first, each one atomic (as putllc_store)
+                    u64 v[16];
+                    memcpy(v, ls + (lsa & 0x3FF80), 128);
+                    u64* d = (u64*)gmem(ea);
+                    for (int i = 15; i >= 0; i--) __atomic_store_n(&d[i], v[i], __ATOMIC_SEQ_CST);
+                }
                 line_written(ea);
                 if (has_reservation && res_addr == ea) has_reservation = false;
                 atomic_stat = 2;   // MFC_PUTLLUC_SUCCESS
@@ -1068,6 +1076,7 @@ thread_local int t_geom_op = -1;
 thread_local u64 t_geom_t0 = 0;
 }  // namespace
 void geom_op_enter(int op) {
+    if (!timing_stats()) return;
     t_geom_op = op;
     t_geom_t0 = __rdtsc();
 }

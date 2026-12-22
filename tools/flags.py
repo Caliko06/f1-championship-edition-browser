@@ -54,7 +54,7 @@ def split_comment(line, hash_comments=False):
     return line, ""
 
 
-def scan():
+def scan(text_cache=None):
     seen = defaultdict(lambda: {"runtime": defaultdict(int), "page": defaultdict(int), "tools": defaultdict(int), "note": ""})
     for side, globs in SOURCES.items():
         for g in globs:
@@ -62,10 +62,21 @@ def scan():
                 rel = path.relative_to(ROOT).as_posix()
                 if rel in SKIP:
                     continue
-                for line in path.read_text(errors="replace").splitlines():
-                    if MACRO_LINE.match(line):
+                if text_cache is not None and rel in text_cache:
+                    text = text_cache[rel]
+                else:
+                    text = path.read_text(errors="replace")
+                    if text_cache is not None:
+                        text_cache[rel] = text
+                if "F1CE_" not in text:
+                    continue
+                hash_comments = path.suffix in (".py", ".sh") or path.name == "Makefile"
+                for line in text.splitlines():
+                    if "F1CE_" not in line or MACRO_LINE.match(line):
                         continue
-                    code, note = split_comment(line, hash_comments=path.suffix in (".py", ".sh") or path.name == "Makefile")
+                    code, note = split_comment(line, hash_comments=hash_comments)
+                    if "F1CE_" not in code:
+                        continue
                     for m in USE.finditer(code):
                         flag = next(x for x in m.groups() if x)
                         if flag in MACROS:
@@ -90,29 +101,49 @@ def render(seen):
     return tsv, inc
 
 
-def main():
-    seen = scan()
+def run_check(check_only=True, fix=False, quiet=False, verbose=False, text_cache=None):
+    seen = scan(text_cache=text_cache)
     tsv, inc = render(seen)
     page_only = sorted(f for f, r in seen.items() if not r["runtime"] and r["page"])
     tools_only = sorted(f for f, r in seen.items() if not r["runtime"] and not r["page"])
-    if "--check" in sys.argv:
-        stale = [p.relative_to(ROOT).as_posix() for p, want in ((TSV, tsv), (INC, inc))
-                 if not p.exists() or p.read_text() != want]
+    stale = [p.relative_to(ROOT).as_posix() for p, want in ((TSV, tsv), (INC, inc))
+             if not p.exists() or p.read_text() != want]
+    if check_only and not fix:
         if stale:
-            print(f"FAIL flags registry stale: {', '.join(stale)} (run python3 tools/flags.py)")
-            return 1
-        print(f"PASS flags registry: {len(seen)} flags, census/flags.tsv and flags_known.inc match the code")
-        return 0
+            msg = f"FAIL flags registry stale: {', '.join(stale)} (run python3 tools/flags.py)"
+            print(msg)
+            return 1, msg
+        msg = f"PASS flags registry: {len(seen)} flags, census/flags.tsv and flags_known.inc match the code"
+        if not quiet:
+            print(msg)
+        return 0, msg
     if not TSV.exists() or TSV.read_text() != tsv:
         TSV.write_text(tsv)
     if not INC.exists() or INC.read_text() != inc:
         INC.write_text(inc)
-    print(f"wrote census/flags.tsv and src/runtime/flags_known.inc: {len(seen)} flags, "
-          f"{len(page_only)} only in the page (read there or dead), {len(tools_only)} only in tools/deploy")
-    if "-v" in sys.argv:
+    if fix:
+        msg = (f"FIXED flags registry: {', '.join(stale)} ({len(seen)} flags)" if stale
+               else f"PASS flags registry: {len(seen)} flags")
+        if not quiet or stale:
+            print(msg)
+        return 0, msg
+    msg = (f"wrote census/flags.tsv and src/runtime/flags_known.inc: {len(seen)} flags, "
+           f"{len(page_only)} only in the page (read there or dead), {len(tools_only)} only in tools/deploy")
+    print(msg)
+    if verbose:
         print("page only:", " ".join(page_only))
         print("tools only:", " ".join(tools_only))
-    return 0
+    return 0, msg
+
+
+def main():
+    rc, _ = run_check(
+        check_only="--check" in sys.argv,
+        fix="--fix" in sys.argv,
+        quiet="--quiet" in sys.argv or "-q" in sys.argv,
+        verbose="-v" in sys.argv,
+    )
+    return rc
 
 
 if __name__ == "__main__":

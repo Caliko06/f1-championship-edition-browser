@@ -55,6 +55,24 @@ def build():
     with tempfile.NamedTemporaryFile("w", suffix=".attrs", delete=False) as f:
         f.write(ATTRS)
     try:
+        hunks = {p: [] for p in changed}
+        if changed:
+            cur = None
+            diff_out = git(
+                "-c", "core.quotePath=false", "diff", "-U0", "--no-renames", BASE, "--", *sorted(changed),
+                attrs=f.name,
+            )
+            for line in diff_out.splitlines():
+                if line.startswith("diff --git "):
+                    # "diff --git a/<p> b/<p>" -> split on " b/" using exact match against changed
+                    rest = line[11:]
+                    mid = len(rest) // 2
+                    cand = rest[2:mid] if rest.startswith("a/") and rest[mid:mid + 3] == " b/" else None
+                    cur = cand if cand in hunks else None
+                elif cur is not None and line.startswith("@@"):
+                    r = region(line.split("@@", 2)[2])
+                    if r not in hunks[cur]:
+                        hunks[cur].append(r)
         rows = []
         for path in sorted(base | head):
             if path in base and path not in head:
@@ -64,13 +82,7 @@ def build():
             elif path not in changed:
                 rows.append((path, "same", "-"))
             else:
-                seen = []
-                for line in git("diff", "-U0", BASE, "--", path, attrs=f.name).splitlines():
-                    if line.startswith("@@"):
-                        r = region(line.split("@@", 2)[2])
-                        if r not in seen:
-                            seen.append(r)
-                rows.append((path, "modified", "; ".join(seen) or "(binary)"))
+                rows.append((path, "modified", "; ".join(hunks[path]) or "(binary)"))
     finally:
         os.unlink(f.name)
     return rows
@@ -117,25 +129,48 @@ def check_shallow():
     return 0
 
 
-def main():
+def run_check(check_only=True, fix=False, quiet=False):
     if not has_base():
-        if "--check" in sys.argv:
-            return check_shallow()
-        print(f"FAIL cannot regenerate census/patches.tsv: base commit {BASE} is not in git history")
-        return 1
+        if check_only and not fix:
+            rc = check_shallow()
+            return rc, "patches shallow check"
+        msg = f"FAIL cannot regenerate census/patches.tsv: base commit {BASE} is not in git history"
+        print(msg)
+        return 1, msg
     rows = build()
     tsv = "path\tstate\tregions\n" + "".join("\t".join(r) + "\n" for r in rows)
     count = {s: sum(r[1] == s for r in rows) for s in ("same", "modified", "dropped", "ours")}
     summary = ", ".join(f"{n} {s}" for s, n in count.items())
-    if "--check" in sys.argv:
-        if not TSV.exists() or TSV.read_text() != tsv:
-            print("FAIL patches registry stale: census/patches.tsv (run python3 tools/patches.py)")
-            return 1
-        print(f"PASS patches registry: {summary} vs upstream @ ec02474")
-        return 0
-    TSV.write_text(tsv)
-    print(f"wrote census/patches.tsv: {summary} vs upstream @ ec02474 (base {BASE})")
-    return 0
+    stale = not TSV.exists() or TSV.read_text() != tsv
+    if check_only and not fix:
+        if stale:
+            msg = "FAIL patches registry stale: census/patches.tsv (run python3 tools/patches.py)"
+            print(msg)
+            return 1, msg
+        msg = f"PASS patches registry: {summary} vs upstream @ ec02474"
+        if not quiet:
+            print(msg)
+        return 0, msg
+    if stale:
+        TSV.write_text(tsv)
+    if fix:
+        msg = (f"FIXED patches registry: census/patches.tsv ({summary})" if stale
+               else f"PASS patches registry: {summary} vs upstream @ ec02474")
+        if not quiet or stale:
+            print(msg)
+        return 0, msg
+    msg = f"wrote census/patches.tsv: {summary} vs upstream @ ec02474 (base {BASE})"
+    print(msg)
+    return 0, msg
+
+
+def main():
+    rc, _ = run_check(
+        check_only="--check" in sys.argv,
+        fix="--fix" in sys.argv,
+        quiet="--quiet" in sys.argv or "-q" in sys.argv,
+    )
+    return rc
 
 
 if __name__ == "__main__":

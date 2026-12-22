@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 # Disassembles a front-end Lua script from offline.wad (Lua 5.1-work chunks: 5.0 function layout and
 # opcodes plus FORPREP, little-endian, float numbers, debug info stripped). Prints to stdout; nothing is written.
-#   python3 tools/luadis.py <offline.wad> <script path substring, e.g. Career/Recruitment/Offer.lua>
+#   python3 tools/luadis.py <offline.wad> <script path substring | 0x<hex offset>>
 import re, struct, sys
 OPS = ["MOVE", "LOADK", "LOADBOOL", "LOADNIL", "GETUPVAL", "GETGLOBAL", "GETTABLE", "SETGLOBAL", "SETUPVAL", "SETTABLE",
        "NEWTABLE", "SELF", "ADD", "SUB", "MUL", "DIV", "POW", "UNM", "NOT", "CONCAT", "JMP", "EQ", "LT", "LE", "TEST",
        "CALL", "TAILCALL", "RETURN", "FORLOOP", "FORPREP", "TFORLOOP", "TFORPREP", "SETLIST", "SETLISTO", "CLOSE", "CLOSURE"]
 wad, want = sys.argv[1], sys.argv[2]
 d = open(wad, "rb").read()
-for m in re.finditer(rb"\x1bLua\x51", d):
-    o = m.start(); n = struct.unpack("<I", d[o + 14:o + 18])[0]
-    if want in d[o + 18:o + 17 + n].decode("latin1"): break
-else: sys.exit("not found: " + want)
+if want.lower().startswith("0x"):
+    o = int(want, 16)
+    if d[o:o + 5] != b"\x1bLua\x51": sys.exit(f"no Lua 5.1 chunk at {want}")
+else:
+    for m in re.finditer(rb"\x1bLua\x51", d):
+        o = m.start(); n = struct.unpack("<I", d[o + 14:o + 18])[0]
+        if want in d[o + 18:o + 17 + n].decode("latin1"): break
+    else: sys.exit("not found: " + want)
 p = o + 14
 def u32():
     global p; p += 4; return struct.unpack("<I", d[p - 4:p])[0]

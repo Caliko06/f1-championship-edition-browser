@@ -6,6 +6,7 @@ project(f1ce_recomp C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -114,10 +115,12 @@ if(EMSCRIPTEN)
   # wasm32: SSE/AVX intrinsics map onto SIMD128 (emscripten headers); bmi/lzcnt/movbe/f16c/popcnt have no wasm flag
   set(ARCH_FLAGS -msimd128 -msse4.2 -mavx -mavx2 -mfma)
   add_compile_options(-pthread -fwasm-exceptions)   # ThreadExit (core.cpp) and LuaError (hle_frontend.cpp) unwind guest frames
-  # guest window = linear memory (ppu_runtime.h gmem): guest regions below 1.25 GiB, host data/heap from there to 1.75 GiB
-  # (kernel.h mem::HOST_BASE / HOST_END; mem::init checks both)
-  add_link_options(-O1 -Wl,--strip-debug -pthread -fwasm-exceptions -sPROXY_TO_PTHREAD -sGLOBAL_BASE=1342177280 -sINITIAL_MEMORY=1879048192
-    -sSTACK_SIZE=2MB -sDEFAULT_PTHREAD_STACK_SIZE=1MB -sASSERTIONS=0 -sEXIT_RUNTIME=1)
+  # guest window = linear memory (ppu_runtime.h gmem): guest regions below 816 MiB, host data/heap from there to 1200 MiB
+  # (kernel.h mem::HOST_BASE = 0x33000000 / HOST_END = 0x4B000000; mem::init checks both)
+  add_link_options(-O1 -Wl,--strip-debug -pthread -fwasm-exceptions -sPROXY_TO_PTHREAD -sGLOBAL_BASE=855638016 -sINITIAL_MEMORY=1258291200
+    -sSTACK_SIZE=2MB -sDEFAULT_PTHREAD_STACK_SIZE=1MB -sASSERTIONS=0 -sEXIT_RUNTIME=1
+    -sPTHREAD_POOL_SIZE=10 -sPTHREAD_POOL_SIZE_STRICT=0)   # main, rsx, rsx_parse, vblank, ... start without a Worker spawn each
+  add_link_options(-Wl,--wrap=fma)   # core.cpp: the guest's single-precision fused multiply-adds as one rounded add
   if(F1CE_HOST STREQUAL "WEB")
     add_link_options(-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sENVIRONMENT=web,worker -lidbfs.js -lwebsocket.js
       --pre-js=${CMAKE_SOURCE_DIR}/wasm/pre_web.js)   # idbfs: the player's saves persist (pre_web.js)
@@ -141,22 +144,27 @@ if(F1CE_PGO STREQUAL "GEN")
 endif()
 target_include_directories(ppu_generated PRIVATE runtime generated)
 target_compile_definitions(ppu_generated PRIVATE PPU_GENERATED_TU)
-if(EMSCRIPTEN)
-  set(PPU_OPT_FLAG -O2)
-else()
-  set(PPU_OPT_FLAG -O2)
-endif()
+set(PPU_OPT_FLAG -O2)
 target_compile_options(ppu_generated PRIVATE ${ARCH_FLAGS} ${PPU_OPT_FLAG} -fno-strict-aliasing -Wno-unused-label
   -Wno-unused-variable -Wno-parentheses-equality -fwrapv)
 
 # Ahead-of-time translated SPU blocks (src/tools/spu_aot.py from src/tools/spu_blocks.bin.z).
-if(NOT EXISTS "${CMAKE_SOURCE_DIR}/generated/spu/spu_aot_table.cpp" AND EXISTS "${CMAKE_SOURCE_DIR}/tools/spu_blocks.bin.z")
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/spu_aot.py" RESULT_VARIABLE _spu_rc)
-  if(NOT _spu_rc EQUAL 0)
-    message(FATAL_ERROR "src/tools/spu_aot.py failed with exit code ${_spu_rc}")
+set(_spu_table "${CMAKE_SOURCE_DIR}/generated/spu/spu_aot_table.cpp")
+set(_spu_blocks "${CMAKE_SOURCE_DIR}/tools/spu_blocks.bin.z")
+set(_spu_aot_py "${CMAKE_SOURCE_DIR}/tools/spu_aot.py")
+if(EXISTS "${_spu_blocks}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_spu_blocks}" "${_spu_aot_py}")
+  if(NOT EXISTS "${_spu_table}" OR "${_spu_blocks}" IS_NEWER_THAN "${_spu_table}" OR "${_spu_aot_py}" IS_NEWER_THAN "${_spu_table}")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${_spu_aot_py}" RESULT_VARIABLE _spu_rc)
+    if(NOT _spu_rc EQUAL 0)
+      message(FATAL_ERROR "src/tools/spu_aot.py failed with exit code ${_spu_rc}")
+    endif()
   endif()
 endif()
+unset(_spu_table)
+unset(_spu_blocks)
+unset(_spu_aot_py)
 file(GLOB SPU_AOT_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/generated/spu/*.cpp)
 if(NOT SPU_AOT_SOURCES)
   if(EXISTS "${CMAKE_SOURCE_DIR}/tools/spu_blocks.bin.z")
@@ -173,6 +181,25 @@ const u32 g_spu_aot_cluster_count = 0;
 endif()
 # the geometry job's call trees as native functions (tools/spu_native_fn.py, GEOMETRY_JOB.md); a folder of their own:
 # spu_aot.py clears generated/spu
+set(_spu_native_py "${CMAKE_SOURCE_DIR}/tools/spu_native_fn.py")
+set(_spu_eboot_elf "${CMAKE_SOURCE_DIR}/input/EBOOT.elf")
+set(_spu_native_stamp "${CMAKE_SOURCE_DIR}/generated/spu_geom/native_jobs.cpp")
+if(EXISTS "${_spu_native_py}" AND EXISTS "${_spu_eboot_elf}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${_spu_native_py}" "${CMAKE_SOURCE_DIR}/tools/spu_aot.py" "${CMAKE_SOURCE_DIR}/tools/spu.py" "${_spu_eboot_elf}")
+  if(NOT EXISTS "${_spu_native_stamp}" OR "${_spu_native_py}" IS_NEWER_THAN "${_spu_native_stamp}"
+     OR "${CMAKE_SOURCE_DIR}/tools/spu_aot.py" IS_NEWER_THAN "${_spu_native_stamp}"
+     OR "${_spu_eboot_elf}" IS_NEWER_THAN "${_spu_native_stamp}")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${_spu_native_py}" RESULT_VARIABLE _spu_nat_rc)
+    if(NOT _spu_nat_rc EQUAL 0)
+      message(FATAL_ERROR "src/tools/spu_native_fn.py failed with exit code ${_spu_nat_rc}")
+    endif()
+  endif()
+endif()
+unset(_spu_native_py)
+unset(_spu_eboot_elf)
+unset(_spu_native_stamp)
 file(GLOB SPU_GEOM_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/generated/spu_geom/*.cpp)
 list(APPEND SPU_AOT_SOURCES ${SPU_GEOM_SOURCES})
 add_library(spu_aot OBJECT ${SPU_AOT_SOURCES})

@@ -48,7 +48,7 @@ void watch_store(u32 ea, u64 value, u32 size);
 // diagnostic build (-DF1CE_HOST_GUARD=ON, wasm): a guest store into the host's part of linear memory is fatal, not silent
 #if defined(__EMSCRIPTEN__) && defined(F1CE_HOST_GUARD)
 [[noreturn]] void host_window_store(u32 ea, u32 size);
-#define HOST_GUARD(ea, sz) do { if (__builtin_expect((u64)(u32)(ea) + (sz) > 0x50000000u, 0)) host_window_store(ea, sz); } while (0)   // kernel.h mem::HOST_BASE
+#define HOST_GUARD(ea, sz) do { if (__builtin_expect((u64)(u32)(ea) + (sz) > 0x33000000u, 0)) host_window_store(ea, sz); } while (0)   // kernel.h mem::HOST_BASE
 #else
 #define HOST_GUARD(ea, sz) ((void)0)
 #endif

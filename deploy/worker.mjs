@@ -6,13 +6,20 @@
 // so a Range answer is never widened or merged. No game data lives in this file or this directory.
 import { PracticeCore } from "./practice.mjs";
 import { RoomCore, ipStr } from "./room.mjs";
+import { HOW_IT_WORKS_HTML, HOW_IT_WORKS_MD, FAQ_HTML, FAQ_MD } from "./seo_pages.mjs";
 const ISOLATION = { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp",
   "cross-origin-resource-policy": "same-origin", "x-content-type-options": "nosniff" };
 const TYPES = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8", ".json": "application/json", ".wasm": "application/wasm",
   ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon",
+  ".jpg": "image/jpeg", ".webp": "image/webp", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml",
+  ".webmanifest": "application/manifest+json",
 };
+// src/wasm/public/*: what crawlers, link previews and other sites fetch. Cross-origin readable (an <img> of og.jpg on
+// another page is a no-cors load that CORP same-origin would block) and cached for an hour.
+const PUBLIC = new Set(["robots.txt", "sitemap.xml", "llms.txt", "site.webmanifest", "og.jpg", "load.webp", "favicon.ico",
+  "favicon-48.png", "favicon-96.png", "icon-180.png", "icon-192.png", "icon-512.png"]);
 const NO_STORE = { "cache-control": "no-store" };
 const warn = (what, error) => console.warn(`[fce] ${what}: ${error?.message || error}`);
 // Cloudflare rewrites our ETag to W/"..." on compressed answers and browsers replay that weak validator, so exact
@@ -33,8 +40,15 @@ function typeFor(key, metadata) {
 // Mirrors web/serve.py: the shell and the manifest stay fresh after a rebuild, the disc never changes.
 const cacheFor = (key) => {
   if (key.startsWith("PS3_GAME/")) return "public, max-age=86400, immutable";
+  if (PUBLIC.has(key)) return "public, max-age=3600";
   return "no-cache";
 };
+// f1ce*.wasm?v=<build stamp>: a URL that names one build, so it may be cached for good. V8 only keeps a wasm module's
+// compiled code (its code cache) for a cacheable answer, which no-cache is not. The bare URL keeps revalidating; a
+// "+dirty" or malformed stamp is not a version (two dirty builds share one stamp) and stays no-cache too.
+const IMMUTABLE = "public, max-age=31536000, immutable";
+const VERSIONED = new Set(["f1ce.wasm", "f1ce_online.wasm"]);
+const isVersioned = (key, url) => VERSIONED.has(key) && /^[0-9a-f]{8,64}$/i.test(url.searchParams.get("v") || "");
 // "/" -> "index.html"; anything else -> the path without its slash. Traversal and empty segments are refused here.
 function keyFor(pathname) {
   let path;
@@ -71,10 +85,16 @@ function reply(status, body, extra = {}) {
 // only the fields the page sends are kept, each with its own type and length (a typed-garbage beacon cannot break
 // deploy/read_telemetry.sh), and BEACON_LIMIT (Workers rate limit, keyed by the connecting address, never stored) caps one
 // address at 30 beacons a minute: a real visit sends at most 5, a flood would be one R2 write per POST.
-const FUNNEL_EVENTS = ["open", "run", "stop", "left", "gate"];   // gate: a phone the mobile pause turned away
+const FUNNEL_EVENTS = ["open", "run", "stop", "left", "gate", "perf"];   // gate: a phone the mobile pause turned away; perf: smoothness after the curtain
 const BEACON_STR = { format: 16, v: 40, build: 40, engine: 40, sid: 64, image: 16, quality: 16, os: 16, br: 16, ev: 8, reason: 120, stop: 400,
-  state: 8, at: 16, ua: 300, screen: 40 };
-const BEACON_NUM = ["t", "tr", "load_ms", "n", "cores", "mem"], BEACON_BOOL = ["mobile", "had", "coi", "coarse"];
+  state: 8, at: 16, ua: 300, screen: 40, ref: 80, arm: 4 };   // arm: the page canary arm (rd | c)
+// m_* = boot phases in ms since the page started (index.html bootMarks), frames = frames presented by the funnel's end,
+// p_* = smoothness after the curtain (ev perf: seconds, median and 10th pct fps, seconds under 25 fps, seconds with a
+// frame >= 100 ms, longest frame ms, its second, the second the track file opened (-1 none), hitch seconds before
+// it), pc = KHR_parallel_shader_compile; gpu (BEACON_LIST) = the WebGL renderer, on crashes and on funnel ends
+const BEACON_NUM = ["t", "tr", "load_ms", "n", "cores", "mem", "m_wasm", "m_host", "m_flip", "m_start", "m_prel", "m_pipe", "frames",
+  "p_secs", "p_fps", "p_fps10", "p_low", "p_hitch", "p_worst", "p_wat", "p_track", "p_mhitch"],
+  BEACON_BOOL = ["mobile", "had", "coi", "coarse", "framed", "sw", "pc"];
 const BEACON_LIST = { gpu: 4, tail: 40 };
 function cleanBeacon(j) {
   const o = {};
@@ -101,26 +121,64 @@ async function readCapped(request, cap) {
   for (const p of parts) { all.set(p, at); at += p.byteLength; }
   return new TextDecoder().decode(all);
 }
+// Player feedback (fce-feedback-1): the player types only words, the rest is what the page already knows. Unknown fields
+// are never stored, a known field with the wrong type or text outside 1..600 is a 400. On top of BEACON_LIMIT, one
+// address gets 5 messages a minute per isolate (best effort, in memory only, the address is never stored).
+const FEEDBACK_STR = { v: 40, build: 40, engine: 40, sid: 64, state: 32, ua: 300 };
+const FEEDBACK_PER_MIN = 5, feedbackHits = new Map();
+const oneLine = (s) => s.replace(/[\t\n\r\u2028\u2029]+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+function cleanFeedback(j) {
+  if (typeof j.text !== "string") return null;
+  const text = oneLine(j.text);
+  if (!text.length || text.length > 600) return null;
+  if (!["menu", "race", "crash"].includes(j.where)) return null;
+  const o = { format: "fce-feedback-1", text, where: j.where };
+  for (const [k, n] of Object.entries(FEEDBACK_STR)) {
+    if (j[k] == null) continue;
+    if (typeof j[k] !== "string") return null;
+    o[k] = oneLine(j[k]).slice(0, n);
+  }
+  if (j.t != null) { if (!Number.isFinite(j.t)) return null; o.t = j.t; }
+  return o;
+}
+function feedbackAllowed(ip, now = Date.now()) {
+  if (feedbackHits.size >= 4096) feedbackHits.clear();
+  const recent = (feedbackHits.get(ip) || []).filter((t) => now - t < 60000);
+  const ok = recent.length < FEEDBACK_PER_MIN;
+  if (ok) recent.push(now);
+  feedbackHits.set(ip, recent);
+  return ok;
+}
 async function storeBeacon(request, env) {
   const body = await readCapped(request, 32768);
   if (body === null) return reply(413, null, NO_STORE);
   let j;
   try { j = JSON.parse(body); } catch { return reply(400, null, NO_STORE); }
   if (!j || typeof j !== "object" || Array.isArray(j)) return reply(400, null, NO_STORE);
-  const funnel = j?.format === "fce-funnel-1";
-  if (!funnel && j?.format !== "fce-crash-1") return reply(400, null, NO_STORE);
+  const funnel = j?.format === "fce-funnel-1", feedback = j?.format === "fce-feedback-1";
+  if (!funnel && !feedback && j?.format !== "fce-crash-1") return reply(400, null, NO_STORE);
+  const message = feedback ? cleanFeedback(j) : null;
+  if (feedback && !message) return reply(400, null, NO_STORE);
   if (funnel && body.length > 2048) return reply(413, null, NO_STORE);
   if (funnel && !FUNNEL_EVENTS.includes(j.ev)) return reply(400, null, NO_STORE);
-  if (env.BEACON_LIMIT && !(await env.BEACON_LIMIT.limit({ key: request.headers.get("cf-connecting-ip") || "?" })).success) return reply(429, null, NO_STORE);
+  // Feedback counts under its own key, so messages never use up the crash and funnel allowance of an address.
+  const ip = request.headers.get("cf-connecting-ip") || "?";
+  if (env.BEACON_LIMIT && !(await env.BEACON_LIMIT.limit({ key: feedback ? `fb:${ip}` : ip })).success) return reply(429, null, NO_STORE);
+  if (feedback && !feedbackAllowed(ip)) return reply(429, null, NO_STORE);
   if (!env.TELEMETRY) return reply(204, null, NO_STORE);
-  j = { ...cleanBeacon(j), country: typeof request.cf?.country === "string" ? request.cf.country.slice(0, 4) : "" };
+  j = { ...(message || cleanBeacon(j)), country: typeof request.cf?.country === "string" ? request.cf.country.slice(0, 4) : "" };
   const d = new Date().toISOString();
-  const key = `${funnel ? "funnel/" : ""}${d.slice(0, 10)}/${d.slice(11, 19).replace(/:/g, "")}-${crypto.randomUUID().slice(0, 8)}.json`;
-  await env.TELEMETRY.put(key, JSON.stringify(j) + "\n");
+  const key = `${funnel ? "funnel/" : feedback ? "feedback/" : ""}${d.slice(0, 10)}/${d.slice(11, 19).replace(/:/g, "")}-${crypto.randomUUID().slice(0, 8)}.json`;
+  try {
+    await env.TELEMETRY.put(key, JSON.stringify(j) + "\n");
+  } catch (error) {
+    warn("telemetry put", error);
+    return reply(503, null, NO_STORE);
+  }
   return reply(204, null, NO_STORE);
 }
-function jsonReply(data, status = 200) {
-  const headers = { ...ISOLATION, "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+function jsonReply(data, status = 200, extra = {}) {
+  const headers = { ...ISOLATION, "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra };
   return new Response(JSON.stringify(data), { status, headers });
 }
 const notFound = () => reply(404, "not found\n", NO_STORE);
@@ -132,6 +190,7 @@ function assetHeaders(key, contentType, length, extra = {}, etag = null) {
   const headers = { ...ISOLATION, "accept-ranges": "bytes", "cache-control": cacheFor(key),
     "content-type": contentType, "content-length": String(length), ...extra };
   if (etag) headers.etag = etag;
+  if (PUBLIC.has(key)) headers["cross-origin-resource-policy"] = "cross-origin";
   return headers;
 }
 // 416 carries the real size (bytes */size). It comes from the ranged get, else head(): R2 throws on a start past the end.
@@ -354,7 +413,7 @@ async function gate(request, env, url) {
     if (given !== secret) return reply(403, "wrong key\n", NO_STORE);
     url.searchParams.delete("key");
     const cookie = `${KEY_COOKIE}=${token}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax`;
-    const location = url.pathname + url.search;
+    const location = url.pathname.replace(/^\/+/, "/") + url.search;
     return new Response(null, { status: 302, headers: { ...ISOLATION, ...NO_STORE, location, "set-cookie": cookie } });
   }
   if ((request.headers.get("cookie") || "").split(/;\s*/).includes(`${KEY_COOKIE}=${token}`)) return null;
@@ -392,6 +451,19 @@ const CLAIM_TTL_MS = 20_000;
 // whose Durable Object was evicted without its online=0 publish cannot lock the site forever.
 const HEARTBEAT_MS = 10_000, REGISTRY_STALE_MS = 25_000;
 const VALID_PHASES = new Set(["hostless", "booting", "lobby", "countdown", "racing"]);
+// A driver tag shown to every player (the dash's "ALO challenges you"): printable, short, never markup.
+const cleanTag = (raw) => String(raw || "").replace(/[^\w .\-]/g, "").trim().slice(0, 15).trim();
+// Players online = open /rooms/stream sockets (every game page holds one, host_web.cpp); joins and leaves are pushed
+// at most once per PRESENCE_MS so a crowd arriving at once costs one frame per listener, not one per arrival.
+const PRESENCE_MS = 1000;
+// Usernames (POST /names/claim, GET /names/check): one global namespace, so exactly one Durable Object ("$names" in the
+// ROOM namespace, which has the storage binding already and no second class/migration to ship) owns every row and the
+// per-IP buckets. Single-threaded + a promise chain makes "is it free, then take it" atomic; a Worker isolate could not.
+// Rows: n:<lowercase name> -> {name, h} and t:<sha256(token)> -> <lowercase name>. Only the hash of a token is stored.
+const NAME_RE = /^[A-Za-z0-9_.\-]{3,15}$/, TOKEN_RE = /^[0-9a-f]{32}$/;
+const NAMES_BODY_CAP = 512, NAME_RATE = { claim: 10, check: 60 }, BUCKETS_MAX = 4096; // per IP per minute
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const sha256Hex = async (text) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 const makeEpoch = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 function roomPhaseMeta(r) {
@@ -440,6 +512,7 @@ function publishRegistry(host, online, meta = {}) {
     hasHost: hasHost ? "1" : "0",
     phase,
     hostReady: hostReady ? "1" : "0",
+    host: cleanTag(meta.host),
     epoch: host.epoch || "",
     seq: String(seq),
     ts: String(ts),
@@ -529,6 +602,9 @@ export class RoomObject {
       lastStreamSig: "",
       claimTimer: null,
       staleTimer: null,
+      presenceTimer: null,
+      buckets: new Map(),
+      namesChain: Promise.resolve(),
     });
     this.core = new RoomCore(env?.F1CE_NET_PASSWORD || "", console.log, () => this.republish(),
       { countdownMs: env?.F1CE_READY_COUNTDOWN_MS, allReadyMs: env?.F1CE_READY_ALL_MS });
@@ -544,6 +620,7 @@ export class RoomObject {
       hasHost: n ? this.core.hasHost : this.core.hadHost,
       phase: this.core.phase,
       hostReady: this.core.hostReady,
+      host: this.core.members.find((m) => m.isHost !== false)?.name,
     });
   }
 
@@ -638,28 +715,40 @@ export class RoomObject {
       .filter((r) => this.isLive(r, now))
       .map((r) => ({ id: r.id, online: r.online, ...roomPhaseMeta(r) }))
       .sort((a, b) => a.id.localeCompare(b.id));
-    return { active, rooms };
+    return { active, rooms, players: this.subscribers.size };
   }
 
   streamFrame(now = Date.now()) {
-    const { active, rooms } = this.roomsSnapshot(now);
-    return JSON.stringify({ type: "rooms", seq: this.streamSeq, ts: now, locked: Boolean(active), active, rooms });
+    const { active, rooms, players } = this.roomsSnapshot(now);
+    return JSON.stringify({ type: "rooms", seq: this.streamSeq, ts: now, locked: Boolean(active), active, rooms, players });
+  }
+
+  presenceChanged() {
+    if (this.presenceTimer || typeof setTimeout !== "function") return;
+    const raw = Number(this.env?.F1CE_PRESENCE_MS);
+    const ms = Number.isFinite(raw) && raw > 0 ? Math.max(1, raw) : PRESENCE_MS;
+    this.presenceTimer = setTimeout(() => {
+      this.presenceTimer = null;
+      this.broadcastRooms(Date.now());
+    }, ms);
+    this.presenceTimer?.unref?.();
   }
 
   // Push the lobby state to every /rooms/stream listener, only when what a client sees has changed.
   broadcastRooms(now = Date.now()) {
-    const { active, rooms } = this.roomsSnapshot(now);
+    const { active, rooms, players } = this.roomsSnapshot(now);
     const sig = JSON.stringify({
       active: active ? [
         active.id, active.kind, active.track, active.online, active.max, !!active.pending,
-        active.phase, !!active.inRace, !!active.hostReady, !!active.joinable,
+        active.phase, !!active.inRace, !!active.hostReady, !!active.joinable, active.host || "",
       ] : null,
       rooms,
+      players,
     });
     if (sig === this.lastStreamSig) return;
     this.lastStreamSig = sig;
     this.streamSeq++;
-    const msg = JSON.stringify({ type: "rooms", seq: this.streamSeq, ts: now, locked: Boolean(active), active, rooms });
+    const msg = JSON.stringify({ type: "rooms", seq: this.streamSeq, ts: now, locked: Boolean(active), active, rooms, players });
     for (const sub of [...this.subscribers]) {
       try {
         sub.send(msg);
@@ -667,23 +756,78 @@ export class RoomObject {
         warn("rooms stream send", error);
         this.subscribers.delete(sub);
         safeClose(sub, 1011, "stream");
+        this.presenceChanged(); // a dropped listener is one player fewer; closing from our side fires no close event
       }
     }
   }
 
+  // Token bucket per (action, IP), refilled continuously; the Map is an LRU capped at BUCKETS_MAX, so a spray of
+  // addresses costs bounded memory and an evicted bucket is just a fresh full one.
+  takeToken(kind, ip, perMin, now = Date.now()) {
+    const key = `${kind}:${ip}`, b = this.buckets.get(key) || { n: perMin, ts: now };
+    b.n = Math.min(perMin, b.n + ((now - b.ts) * perMin) / 60_000);
+    b.ts = now;
+    const ok = b.n >= 1;
+    if (ok) b.n -= 1;
+    this.buckets.delete(key);
+    this.buckets.set(key, b);
+    if (this.buckets.size > BUCKETS_MAX) this.buckets.delete(this.buckets.keys().next().value);
+    return ok;
+  }
+
+  namesAtomic(fn) {
+    const run = this.namesChain.then(fn, fn); // the next claim runs whether or not the last one threw; its caller sees the error
+    this.namesChain = run;
+    return run;
+  }
+
+  // Input is already validated by the Worker (NAME_RE, token shape); this object only decides and stores.
+  async namesFetch(request, path) {
+    const claim = path === "/__names/claim";
+    const ip = request.headers.get("cf-connecting-ip") || "?";
+    if (!this.takeToken(claim ? "claim" : "check", ip, claim ? NAME_RATE.claim : NAME_RATE.check)) {
+      return jsonReply({ ok: false, error: "slow_down" }, 429, { "retry-after": claim ? "6" : "1" });
+    }
+    const storage = this.state?.storage;
+    if (!storage) return jsonReply({ ok: false, error: "unavailable" }, 503, { "retry-after": "1" });
+    if (!claim) {
+      const name = new URL(request.url).searchParams.get("name") || "";
+      return jsonReply({ ok: true, name, available: !(await storage.get(`n:${name.toLowerCase()}`)) });
+    }
+    const { name, token } = await request.json();
+    const key = name.toLowerCase();
+    const given = token ? await sha256Hex(token) : "";
+    return this.namesAtomic(async () => {
+      const row = await storage.get(`n:${key}`);
+      const owned = given ? await storage.get(`t:${given}`) : undefined; // the name this token holds now, if it is one of ours
+      const known = owned !== undefined;
+      if (row && !(known && row.h === given)) return jsonReply({ ok: false, error: "taken" }, 409);
+      // An unknown or absent token is never adopted: the server mints every token, so a client cannot pick its own.
+      const minted = known ? "" : hex(crypto.getRandomValues(new Uint8Array(16)));
+      const h = known ? given : await sha256Hex(minted);
+      const release = known && owned !== key ? [`n:${owned}`] : []; // one name per token: renaming frees the old one
+      // Same tick: the runtime commits these writes together, so a crash cannot leave a name without its owner.
+      await Promise.all([storage.put({ [`n:${key}`]: { name, h }, [`t:${h}`]: key }), release.length ? storage.delete(release) : null]);
+      return jsonReply({ ok: true, name, token: known ? token : minted });
+    });
+  }
+
   async fetch(request) {
     const url = new URL(request.url), path = routePath(url);
+    if (path === "/__names/claim" || path === "/__names/check") return this.namesFetch(request, path);
     if (path === "/rooms/stream") {
       const { server, response } = acceptSocket();
       this.subscribers.add(server);
+      this.presenceChanged();
       try {
         server.send(this.streamFrame(Date.now()));
       } catch (error) {
         warn("rooms stream hello", error);
         this.subscribers.delete(server);
         safeClose(server, 1011, "stream");
+        this.presenceChanged();
       }
-      wireRelay(server, () => { this.subscribers.delete(server); }, (event) => {
+      wireRelay(server, () => { this.subscribers.delete(server); this.presenceChanged(); }, (event) => {
         if (typeof event.data !== "string") return;
         try {
           const m = JSON.parse(event.data);
@@ -699,7 +843,8 @@ export class RoomObject {
       if (request.method === "DELETE" || path === "/rooms/claim/release") {
         let filterId = url.searchParams.get("id") || "", filterTrack = url.searchParams.get("track") || "";
         let filterToken = url.searchParams.get("token") || "";
-        const raw = await request.text();
+        const raw = await readCapped(request, 1024);
+        if (raw === null) return reply(413, "payload too large\n", NO_STORE);
         if (raw) {
           try {
             const parsed = JSON.parse(raw);
@@ -724,9 +869,11 @@ export class RoomObject {
         }
         return jsonReply({ ok: true, active: this.pickActive(now) });
       }
+      const rawBody = await readCapped(request, 1024);
+      if (rawBody === null) return reply(413, "payload too large\n", NO_STORE);
       let body;
       try {
-        body = await request.json();
+        body = JSON.parse(rawBody);
       } catch (error) {
         warn("rooms/claim post json", error);
         return reply(400, "invalid json\n", NO_STORE);
@@ -758,6 +905,7 @@ export class RoomObject {
         createdAt: now,
         ts: now,
         token,
+        host: cleanTag(body.tag),
       };
       this.armClaimTimer();
       this.broadcastRooms(now);
@@ -767,7 +915,8 @@ export class RoomObject {
     if (path === "/__admit") {
       const id = url.searchParams.get("id") || "";
       const kind = url.searchParams.get("kind") || (id.startsWith("fp:") ? "prac" : "gp");
-      const track = url.searchParams.get("track") || "bahrain";
+      const rawTrack = url.searchParams.get("track") || "";
+      const track = ROOM_ID_RE.test(rawTrack) ? rawTrack : "bahrain";
       const now = Date.now();
       const current = this.pickActive(now);
       if (current && current.id !== id) return jsonReply({ admitted: false, error: "lobby_locked", active: current }, 409);
@@ -815,6 +964,7 @@ export class RoomObject {
           // so a joiner hitting a dead/empty room never leaves a 20 s anonymous lock behind.
           const claimMatch = Boolean(this.claim && this.claim.id === id && (hasHost || !this.claim.token));
           const claimCreatedAt = claimMatch ? this.claim.createdAt : now;
+          const claimHost = claimMatch ? this.claim.host : "";
           if (claimMatch) {
             this.claim = null;
             this.clearClaimTimer();
@@ -833,6 +983,9 @@ export class RoomObject {
             hasHost,
             phase,
             hostReady,
+            // The publisher is authoritative once the room exists (a new unnamed host must not inherit the last one's tag);
+            // the claim's tag only covers the very first publish.
+            host: cleanTag(url.searchParams.get("host")) || (prev ? "" : claimHost || ""),
             createdAt,
             order: prev?.order ?? ++this.nextOrder,
           });
@@ -853,14 +1006,15 @@ export class RoomObject {
     }
     const route = parseRoomRoute(path);
     if (!this.roomId) this.roomId = route && !route.error ? route.id : "lobby"; // first socket names the shard
-    const qTrack = url.searchParams.get("track") || (this.roomId.startsWith("gp-") && this.roomId !== "gp-lobby" ? this.roomId.slice(3) : "");
+    const rawTrack = url.searchParams.get("track") || (this.roomId.startsWith("gp-") && this.roomId !== "gp-lobby" ? this.roomId.slice(3) : "");
+    const qTrack = ROOM_ID_RE.test(rawTrack) ? rawTrack : "";
+    if (route?.info || path.endsWith("/info")) {
+      const members = this.core.members.map((m) => ({ name: m.name, ip: ipStr(m.addr) }));
+      return jsonReply({ online: members.length, track: (!this.core.hasHost && qTrack) ? qTrack : this.track, members });
+    }
     if (qTrack && !this.core.hasHost) {
       this.track = qTrack;
       this.core.setTrack(qTrack);
-    }
-    if (route?.info || path.endsWith("/info")) {
-      const members = this.core.members.map((m) => ({ name: m.name, ip: ipStr(m.addr) }));
-      return jsonReply({ online: members.length, track: this.track, members });
     }
     const { server, response } = acceptSocket();
     const core = this.core;
@@ -901,6 +1055,7 @@ export class PracticeObject {
       track: this.core.track,
       phase: "lobby",
       hostReady: true,
+      host: this.core.players.values().next().value?.name,
     });
   }
 
@@ -939,6 +1094,28 @@ function toObject(namespace, route, request, label) {
   return namespace ? namespace.get(namespace.idFromName(route.id)).fetch(request) : unsupportedRoom(label);
 }
 
+async function namesRoute(request, env, url, path, method) {
+  const claim = path === "/names/claim";
+  if (claim ? method !== "POST" : method !== "GET" && method !== "HEAD") {
+    return reply(405, "method not allowed\n", { allow: claim ? "POST" : "GET, HEAD", ...NO_STORE });
+  }
+  if (!env.ROOM) return unsupportedRoom("names");
+  const invalid = () => jsonReply({ ok: false, error: "invalid" }, 400);
+  const ask = (target, init = {}) => env.ROOM.get(env.ROOM.idFromName("$names")).fetch(new Request(target, {
+    ...init, headers: { "cf-connecting-ip": request.headers.get("cf-connecting-ip") || "" } }));
+  if (!claim) {
+    const name = url.searchParams.get("name") || "";
+    return NAME_RE.test(name) ? ask(`https://internal/__names/check?name=${encodeURIComponent(name)}`) : invalid();
+  }
+  const raw = await readCapped(request, NAMES_BODY_CAP);
+  if (raw === null) return jsonReply({ ok: false, error: "too_big" }, 413);
+  let body;
+  try { body = JSON.parse(raw); } catch { return invalid(); }
+  if (!body || typeof body.name !== "string" || !NAME_RE.test(body.name)) return invalid();
+  const token = typeof body.token === "string" && TOKEN_RE.test(body.token) ? body.token : "";
+  return ask("https://internal/__names/claim", { method: "POST", body: JSON.stringify({ name: body.name, token }) });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url), method = request.method;
@@ -946,7 +1123,7 @@ export default {
     // Plain http is not a secure context: COOP/COEP are ignored, crossOriginIsolated is false and the page prints
     // "Needs COOP/COEP" (src/wasm/index.html:129). Custom domains enforce https via the zone, whereas *.workers.dev does not
     // (measured 2026-12-03); 308 keeps method and body. localhost is a secure context already, so it is exempt.
-    const LOCAL = ["localhost", "127.0.0.1", "::1"].includes(url.hostname) || url.hostname.endsWith(".localhost");
+    const LOCAL = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname) || url.hostname.endsWith(".localhost");
     if (url.protocol === "http:" && !LOCAL) {
       url.protocol = "https:"; // 308 keeps the method and body, unlike 301/302
       return new Response(null, { status: 308, headers: { ...ISOLATION, location: url.toString(), ...NO_STORE } });
@@ -969,18 +1146,56 @@ export default {
     // Live lobby state pushed over a WebSocket: one text frame per change, no polling.
     if (path === "/rooms/stream") {
       if (method !== "GET" && method !== "HEAD") return badMethod();
+
+    // Static SEO/GEO documentation pages (+ Markdown mirrors with noindex/canonical).
+    if (url.pathname === "/how-it-works" || url.pathname === "/faq") {
+      return new Response(null, { status: 301, headers: { ...ISOLATION, location: `${url.origin}${url.pathname}/` } });
+    }
+    const SEO = {
+      "/how-it-works/": ["text/html; charset=utf-8", HOW_IT_WORKS_HTML, null],
+      "/how-it-works.md": ["text/markdown; charset=utf-8", HOW_IT_WORKS_MD, "https://f1champs.cc/how-it-works/"],
+      "/faq/": ["text/html; charset=utf-8", FAQ_HTML, null],
+      "/faq.md": ["text/markdown; charset=utf-8", FAQ_MD, "https://f1champs.cc/faq/"],
+    };
+    if (SEO[url.pathname]) {
+      const [ct, body, canon] = SEO[url.pathname];
+      const h = { ...ISOLATION, "cross-origin-resource-policy": "cross-origin", "content-type": ct, "cache-control": "public, max-age=3600" };
+      if (canon) { h["x-robots-tag"] = "noindex"; h["link"] = `<${canon}>; rel="canonical"`; }
+      return new Response(method === "HEAD" ? null : body, { status: 200, headers: h });
+    }
       if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") return websocketOnly();
       if (!env.ROOM) return unsupportedRoom("room");
       return env.ROOM.get(env.ROOM.idFromName("$rooms")).fetch(request);
     }
+    // Usernames the dash lets a player claim and keep in their browser. The Worker only shapes the request (method, 512 B
+    // cap, name/token syntax, so junk never reaches the single "$names" object) and forwards the client address, which the
+    // object rate-limits (10 claims, 60 checks a minute). Same gate and no-store as /rooms; the token is minted there.
+    if (path === "/names/claim" || path === "/names/check") return namesRoute(request, env, url, path, method);
     // The page posts telemetry here every 5 s (web/serve.py appends it to perf.log); stored nowhere, so counters stay honest.
     if (method === "POST" && path === "/crash") return storeBeacon(request, env);
     if (method === "POST") return path.endsWith("/perf") ? reply(204, null, NO_STORE) : badMethod();
     if (method !== "GET" && method !== "HEAD") return badMethod();
 
+    // Static SEO/GEO documentation pages (+ Markdown mirrors with noindex/canonical).
+    if (url.pathname === "/how-it-works" || url.pathname === "/faq") {
+      return new Response(null, { status: 301, headers: { ...ISOLATION, location: `${url.origin}${url.pathname}/` } });
+    }
+    const SEO = {
+      "/how-it-works/": ["text/html; charset=utf-8", HOW_IT_WORKS_HTML, null],
+      "/how-it-works.md": ["text/markdown; charset=utf-8", HOW_IT_WORKS_MD, "https://f1champs.cc/how-it-works/"],
+      "/faq/": ["text/html; charset=utf-8", FAQ_HTML, null],
+      "/faq.md": ["text/markdown; charset=utf-8", FAQ_MD, "https://f1champs.cc/faq/"],
+    };
+    if (SEO[url.pathname]) {
+      const [ct, body, canon] = SEO[url.pathname];
+      const h = { ...ISOLATION, "cross-origin-resource-policy": "cross-origin", "content-type": ct, "cache-control": "public, max-age=3600" };
+      if (canon) { h["x-robots-tag"] = "noindex"; h["link"] = `<${canon}>; rel="canonical"`; }
+      return new Response(method === "HEAD" ? null : body, { status: 200, headers: h });
+    }
+
     // /room and /room/info map to "lobby"; /room/<id> shards into named RoomObjects; /rooms reads the "$rooms" index.
     if (path === "/rooms") {
-      if (!env.ROOM) return jsonReply({ active: null, rooms: [] });
+      if (!env.ROOM) return jsonReply({ active: null, rooms: [], players: 0 });
       return env.ROOM.get(env.ROOM.idFromName("$rooms")).fetch(new Request("https://internal/__registry"));
     }
     const roomRoute = parseRoomRoute(path);
@@ -989,7 +1204,9 @@ export default {
       if (!roomRoute.info) {
         if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") return websocketOnly();
         if (!env.ROOM) return unsupportedRoom("room");
-        const track = url.searchParams.get("track") || ((roomRoute.id.startsWith("gp-") && roomRoute.id !== "gp-lobby") ? roomRoute.id.slice(3) : "bahrain");
+        const qTrack = url.searchParams.get("track") || "";
+        const fallbackTrack = (roomRoute.id.startsWith("gp-") && roomRoute.id !== "gp-lobby") ? roomRoute.id.slice(3) : "bahrain";
+        const track = ROOM_ID_RE.test(qTrack) ? qTrack : fallbackTrack;
         const admit = await admitLobby(env, roomRoute.id, "gp", track);
         if (!admit.ok) return admit; // 409 lobby_locked, JSON with COOP/COEP
       }
@@ -1004,7 +1221,8 @@ export default {
         if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") return websocketOnly();
         if (!env.PRACTICE) return unsupportedRoom("practice");
         if (env.ROOM) {
-          const track = practiceRoute.name || url.searchParams.get("track") || "bahrain";
+          const qTrack = url.searchParams.get("track") || "";
+          const track = practiceRoute.name || (ROOM_ID_RE.test(qTrack) ? qTrack : "bahrain");
           const id = practiceRoute.name ? practiceRoute.id : "fp:practice";
           const admit = await admitLobby(env, id, "prac", track);
           if (!admit.ok) return admit;
@@ -1013,6 +1231,9 @@ export default {
       return toObject(env.PRACTICE, practiceRoute, request, "practice");
     }
     const key = keyFor(url.pathname);
-    return key ? serveAsset(request, env, ctx, key) : reply(400, "bad path\n", NO_STORE);
+    if (!key) return reply(400, "bad path\n", NO_STORE);
+    const res = await serveAsset(request, env, ctx, key);
+    if (isVersioned(key, url) && (res.status === 200 || res.status === 206 || res.status === 304)) res.headers.set("cache-control", IMMUTABLE);
+    return res;
   },
 };

@@ -34,6 +34,7 @@ HOOKS = {0x3FB310: "camera_projection_hook",   # camera projection and frustum, 
          0x41208: "lzss_hook",   # hle_lzss.cpp: the streaming LZSS decoder, native
          0x48F88: "boot_language_hook", 0x1FE0EC: "boot_init_hook",   # hle_boot.cpp
          0x1F9EBC: "boot_attract_hook",
+         0x12908: "boot_car_models_hook",   # hle_frontend.cpp: persistent car models
          0x11C150: "tyre_forces_hook", 0x117ED0: "wheel_update_hook",
          0x17B200: "car_tick_hook",   # hle_physics.cpp
          0x112818: "steer_input_hook", 0x1177F4: "suspension_hook",   # hle_handling.cpp
@@ -69,10 +70,11 @@ PROBES = {0x1187EC: "probe_1187ec", 0x11B05C: "probe_11b05c",   # hle_physics.cp
           0x5514A0: "jobpoll_551410",   # spu_pm.cpp: the MP3 decoder's "queue done?" poll
           0x536E7C: "mp3_result_536e7c",   # spu_pm.cpp: negative MP3 decode results (music ring overrun)
           0x5BBBB4: "audio_cmd",   # hle_misc.cpp: the sound engine's command dispatch (F1CE_AUDIO_CMD_LOG)
+          0x24999C: "load_car_models_probe", 0x1F2ABC: "load_car_models_probe",   # race loading screen / garage preview
           0x7534C: "lua_script_loaded", 0x75428: "lua_script_ran",   # hle_frontend.cpp: front-end script loader
           0xDDF10: "ai_skill_ddf10_probe", 0x1072A4: "ai_skill_setup_probe",   # ai_skill.cpp: AI driver ratings
           0x107A48: "ai_skill_tick_probe"}
-SPIN_LOOPS = {0x551228, 0x5513BC}   # the job manager's waits: they only poll counters the SPUs write
+SPIN_LOOPS = {0x551228, 0x5512B4, 0x5513BC}   # the job manager's waits: they only poll counters the SPUs write
 DIAG_CUR_FN = {0x551228, 0x55127C, 0x5513B8, 0x5513BC, 0x4D31CC}   # core.cpp watchdog checks c.cur_fn on these waits
 
 LOAD_INT = {  # mnemonic: (size, signed, update, indexed)
@@ -951,7 +953,7 @@ if __name__ == "__main__":
                   0x2CB68C: "online_grid_probe",   # the net state logger: every master/client state transition
                   0x670C3C: "online_coll_solid_probe", # hle_online_qa.cpp: keep car-to-car collisions solid unless overlapping
                   0xD621C: "online_car_probe"}     # wheels of each car substep (r3 = car): speed for the QA
-        SPIN_LOOPS = {0x4FE9D8, 0x4FEB6C}          # job manager waits: yield host pthread while polling SPU counters
+        SPIN_LOOPS = {0x4FE9D8, 0x4FEA64, 0x4FEB6C}  # job manager waits: yield host pthread while polling SPU counters
         DIAG_CUR_FN = {0x4FE9D8, 0x4FEA2C, 0x4FEB68, 0x4FEB6C}
         Recompiler(ps3elf.load(ROOT / "input" / "ONLINE.elf")).run()
     else:

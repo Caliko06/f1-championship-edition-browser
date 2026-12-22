@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Executable architectural invariant checks for FCE.
 
-Guards hard platform, OpSec, syntax, math-parity, schema, and OWNER fidelity
+Guards hard platform, OpSec, syntax, math-parity, schema, and fidelity
 invariants in <1s (`make test`). Behavioral features are verified by live tests
 (deploy/test_worker.mjs, tools/protocol_conformance.mjs, tools/e2e_prod_gate.mjs)
 rather than brittle substring greps.
@@ -13,30 +13,46 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 failures: list[str] = []
 passes: list[str] = []
+_quiet = False
 
 
 def check(name: str, ok: bool, detail: str) -> None:
     tag = "PASS" if ok else "FAIL"
-    print(f"{tag} {name}: {detail}")
+    if not _quiet or not ok:
+        print(f"{tag} {name}: {detail}")
     (passes if ok else failures).append(f"{name}: {detail}")
 
 
-def main() -> int:
-    rsx_gl = (ROOT / "src/runtime/rsx_gl.cpp").read_text()
-    host_web = (ROOT / "src/runtime/host_web.cpp").read_text()
-    plan_txt = (ROOT / "web/plan/plan.json").read_text()
-    index_html = (ROOT / "src/wasm/index.html").read_text()
-    data_range = (ROOT / "src/wasm/data_range.cpp").read_text()
-    data_cmake = (ROOT / "src/wasm/data.cmake").read_text()
-    pre_web = (ROOT / "src/wasm/pre_web.js").read_text()
-    tracked_all = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).splitlines()
+def run_invariants(quiet: bool = False, tracked_all: list[str] | None = None, text_cache: dict[str, str] | None = None) -> tuple[int, str]:
+    global _quiet
+    failures.clear()
+    passes.clear()
+    _quiet = quiet
+    if text_cache is None:
+        text_cache = {}
+
+    def read_rel(rel: str) -> str:
+        txt = text_cache.get(rel)
+        if txt is None:
+            txt = (ROOT / rel).read_text(errors="replace")
+            text_cache[rel] = txt
+        return txt
+
+    rsx_gl = read_rel("src/runtime/rsx_gl.cpp")
+    host_web = read_rel("src/runtime/host_web.cpp")
+    plan_txt = read_rel("web/plan/plan.json")
+    index_html = read_rel("src/wasm/index.html")
+    data_range = read_rel("src/wasm/data_range.cpp")
+    data_cmake = read_rel("src/wasm/data.cmake")
+    pre_web = read_rel("src/wasm/pre_web.js")
+    if tracked_all is None:
+        tracked_all = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).splitlines()
 
     # 1. RSX: no mod-32 phase-lock with UnitMemo (& 15) in upload_texture
     check(
@@ -52,13 +68,13 @@ def main() -> int:
         "GL_ONE/GL_ONE additive passes bypass shader sRGB pre-encode",
     )
 
-    # 3. RSX: VAO excludes streamed g_ring.buf, no 16-frame LUT spike cadence, F1CE_NO_MSAA checks value != 0
+    # 3. RSX: VAO excludes streamed g_vbo draws, no 16-frame LUT spike cadence, F1CE_NO_MSAA checks value != 0
     check(
         "rsx-vao-and-msaa-guards",
-        "g_ring.buf) { can_vao = false;" in rsx_gl
+        "want_buf[i] == g_vbo[i]) { can_vao = false;" in rsx_gl
         and "(g_frame & 15u)" not in rsx_gl
         and 'atoi(getenv("F1CE_NO_MSAA")) != 0' in rsx_gl,
-        "rsx_gl excludes g_ring.buf from VAO cache, avoids (g_frame & 15u) LUT cadence, and checks F1CE_NO_MSAA != 0",
+        "rsx_gl excludes streamed g_vbo from VAO cache, avoids (g_frame & 15u) LUT cadence, and checks F1CE_NO_MSAA != 0",
     )
 
     # 4. RSX: critical_pass checks real depth-enable reg 0x0A74 (not 0x0A6C)
@@ -93,7 +109,7 @@ def main() -> int:
     )
     swallow_hits = []
     for rel in audit_files:
-        txt = (ROOT / rel).read_text()
+        txt = read_rel(rel)
         for pat in swallow_pats:
             if pat.search(txt):
                 swallow_hits.append(rel)
@@ -175,20 +191,21 @@ def main() -> int:
         f"max Lua locals across {len(lua_fns)} functions is {worst_locals} ({worst_fn}, cap <= 22 for Lua 5.1-work 24 limit)",
     )
 
-    # 9. EM_JS blocks across all src/**/*.cpp must not contain regex literals with \n/\r escapes (breaks Emscripten acorn parser)
+    # 9. EM_JS blocks across all tracked src/**/*.cpp must not contain regex literals with \n/\r escapes (breaks Emscripten acorn parser)
     emjs_bad = []
     emjs_blocks = 0
-    for cpp_path in sorted((ROOT / "src").rglob("*.cpp")):
-        if "generated" in cpp_path.parts:
+    for rel in sorted(f for f in tracked_all if f.startswith("src/") and f.endswith(".cpp") and (ROOT / f).is_file()):
+        src_txt = read_rel(rel)
+        if "EM_JS" not in src_txt:
             continue
-        src_txt = cpp_path.read_text(errors="replace")
         for m in re.finditer(r"\bEM_JS\s*\(", src_txt):
             brace = src_txt.find("{", m.end())
             if brace < 0:
                 continue
             depth = 0
             end = brace
-            while end < len(src_txt):
+            n_src = len(src_txt)
+            while end < n_src:
                 ch = src_txt[end]
                 if ch == "{":
                     depth += 1
@@ -201,7 +218,7 @@ def main() -> int:
             emjs_blocks += 1
             cleaned = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`", " ", body)
             if re.search(r"(?<![A-Za-z0-9_$\)])/(?![/*])(?:\\.|[^/\\\n])*\\[nr](?:\\.|[^/\\\n])*/[gimsuvy]*", cleaned):
-                emjs_bad.append(cpp_path.relative_to(ROOT).as_posix())
+                emjs_bad.append(rel)
     check(
         "emjs-no-regex-escapes",
         emjs_blocks > 0 and not emjs_bad,
@@ -222,7 +239,7 @@ def main() -> int:
         "index.html has no #launcher/autopilot slop and 5 real BCES00005 profiles are staged in data.cmake",
     )
 
-    # 11. OWNER visual & CPU fidelity bar: FORCE_INLINE active, no -Oz outlining, 1080p + 4x MSAA + Motion Blur default, direct present
+    # 11. Visual & CPU fidelity bar: FORCE_INLINE active, no -Oz outlining, 1080p + 4x MSAA + Motion Blur default, direct present
     ppu_h = (ROOT / "src/runtime/ppu_runtime.h").read_text()
     cmake_active = "\n".join(l.split("#", 1)[0] for l in (ROOT / "src/CMakeLists.txt").read_text().splitlines())
     data_cmake_active = "\n".join(l.split("#", 1)[0] for l in data_cmake.splitlines())
@@ -322,35 +339,23 @@ def main() -> int:
 
     # 19. Docs never restate test or check counts (they rot every time; run the command instead)
     count_pat = re.compile(r"[0-9]+/[0-9]+ (?:passed|pass|checks|live checks)|[0-9]+\+? live checks|\(`[0-9]+/[0-9]+`\)|\([0-9]+ (?:checks|tests|invariants)\b")
-    count_hits = [f"{f}: {m.group(0)}" for f in tracked_all if f.endswith(".md") for m in count_pat.finditer((ROOT / f).read_text())]
+    count_hits = [f"{f}: {m.group(0)}" for f in tracked_all if f.endswith(".md") and (ROOT / f).is_file() for m in count_pat.finditer(read_rel(f))]
     check("docs-no-restated-counts", not count_hits, "no hardcoded pass/check counts in docs" if not count_hits else f"found: {count_hits[:4]}")
 
-    # 20. Browser JS syntax check (pre_web.js, data_boot.js, index.html inline <script>, data_range.cpp io_worker_src)
+    # 20 & 21. Browser JS syntax check + BRC grid math parity in one single Node invocation
     js_blobs = [
         ("src/wasm/pre_web.js", pre_web),
-        ("src/wasm/data_boot.js", (ROOT / "src/wasm/data_boot.js").read_text()),
+        ("src/wasm/data_boot.js", read_rel("src/wasm/data_boot.js")),
     ]
-    for idx, m in enumerate(re.finditer(r"<script[^>]*>(.*?)</script>", index_html, re.S), 1):
-        if m.group(1).strip():
-            js_blobs.append((f"src/wasm/index.html#<script:{idx}>", m.group(1)))
+    for idx, m in enumerate(re.finditer(r"<script([^>]*)>(.*?)</script>", index_html, re.S), 1):
+        if "ld+json" in m.group(1):  # structured data (JSON-LD), not JavaScript
+            json.loads(m.group(2))
+        elif m.group(2).strip():
+            js_blobs.append((f"src/wasm/index.html#<script:{idx}>", m.group(2)))
     m_worker = re.search(r'io_worker_src\[\]\s*=\s*R"JS\((.*?)\)JS"', data_range, re.S)
     if m_worker:
         js_blobs.append(("src/wasm/data_range.cpp#io_worker_src", m_worker.group(1)))
-    js_bad = []
-    with tempfile.TemporaryDirectory(prefix="fce-jschk-") as td:
-        for idx, (label, code) in enumerate(js_blobs):
-            p = Path(td) / f"s{idx}.js"
-            p.write_text(code, encoding="utf-8")
-            r = subprocess.run(["node", "--check", str(p)], capture_output=True, text=True)
-            if r.returncode != 0:
-                js_bad.append(f"{label}: {r.stderr.strip().splitlines()[-1] if r.stderr.strip() else 'syntax error'}")
-    check(
-        "browser-js-syntax-valid",
-        bool(m_worker) and not js_bad,
-        f"all {len(js_blobs)} browser JS sources pass node --check" if not js_bad else "; ".join(js_bad[:2]),
-    )
 
-    # 21. BRC grid math parity across stage_brc.py, deploy/upload.py, data_range.cpp, and index.html (real extracted JS)
     sys.path.insert(0, str(ROOT / "tools"))
     sys.path.insert(0, str(ROOT / "deploy"))
     import stage_brc as _stage_brc
@@ -361,26 +366,59 @@ def main() -> int:
         m_worker.group(1) if m_worker else "",
     )
     m_html_grid = re.search(r"(const gridSpans\s*=[\s\S]*?\.filter\([^\n]+\);)", index_html)
+    grid_js = (
+        m_dr_grid.group(1) + "\n" + m_html_grid.group(1) + "\n"
+        + "sizes.map((sz) => {\n"
+        + "  const sp = gridSpans(sz);\n"
+        + "  for (let i = 0; i < sp.length; i++) {\n"
+        + "    const gs = gridSpan(i, sz);\n"
+        + "    if (gs[0] !== sp[i][0] || gs[1] !== sp[i][1] || gridIndex(sp[i][0]) !== i) throw new Error('grid mismatch');\n"
+        + "  }\n"
+        + "  return sp;\n"
+        + "});\n"
+    ) if (m_dr_grid and m_html_grid) else None
+
+    node_driver = (
+        "const fs = require('fs'), vm = require('vm');\n"
+        "const payload = JSON.parse(fs.readFileSync(0, 'utf8'));\n"
+        "const jsBad = [];\n"
+        "for (const [label, code] of payload.blobs) {\n"
+        "  try { new vm.Script(code, { filename: label }); }\n"
+        "  catch (err) { jsBad.push(`${label}: ${String(err.message || err).splitlines?.[0] || String(err.message || err).split('\\n')[0]}`); }\n"
+        "}\n"
+        "let grid = null, gridErr = null;\n"
+        "if (payload.gridJs) {\n"
+        "  try { grid = vm.runInNewContext(payload.gridJs, { sizes: payload.sizes }); }\n"
+        "  catch (err) { gridErr = String(err.message || err); }\n"
+        "}\n"
+        "process.stdout.write(JSON.stringify({ jsBad, grid, gridErr }));\n"
+    )
+    node_res = subprocess.run(
+        ["node", "-e", node_driver],
+        input=json.dumps({"blobs": js_blobs, "gridJs": grid_js, "sizes": grid_samples}),
+        capture_output=True,
+        text=True,
+    )
+    if node_res.returncode == 0:
+        node_out = json.loads(node_res.stdout)
+        js_bad = node_out["jsBad"]
+        js_grids = node_out["grid"]
+        grid_err = node_out["gridErr"]
+    else:
+        err_line = (node_res.stderr.strip().splitlines()[-1] if node_res.stderr.strip() else f"node rc={node_res.returncode}")
+        js_bad = [f"node runner failed: {err_line}"]
+        js_grids, grid_err = None, err_line
+
+    check(
+        "browser-js-syntax-valid",
+        bool(m_worker) and not js_bad,
+        f"all {len(js_blobs)} browser JS sources pass node --check" if not js_bad else "; ".join(js_bad[:2]),
+    )
+
     grid_parity = False
     grid_detail = "missing GRID/gridIndex/gridSpan in data_range.cpp or gridSpans in index.html"
     if m_dr_grid and m_html_grid:
-        js_harness = (
-            "const sizes = JSON.parse(process.argv[1]);\n"
-            + m_dr_grid.group(1) + "\n"
-            + m_html_grid.group(1) + "\n"
-            + "const out = sizes.map((sz) => {\n"
-            + "  const sp = gridSpans(sz);\n"
-            + "  for (let i = 0; i < sp.length; i++) {\n"
-            + "    const gs = gridSpan(i, sz);\n"
-            + "    if (gs[0] !== sp[i][0] || gs[1] !== sp[i][1] || gridIndex(sp[i][0]) !== i) process.exit(2);\n"
-            + "  }\n"
-            + "  return sp;\n"
-            + "});\n"
-            + "console.log(JSON.stringify(out));\n"
-        )
-        js_grid_ok = subprocess.run(["node", "-e", js_harness, json.dumps(grid_samples)], capture_output=True, text=True)
-        if js_grid_ok.returncode == 0:
-            js_grids = json.loads(js_grid_ok.stdout)
+        if js_grids is not None and not grid_err:
             grid_parity = True
             for sz, jg in zip(grid_samples, js_grids):
                 py_g = [list(x) for x in _stage_brc.grid(sz)]
@@ -391,12 +429,12 @@ def main() -> int:
             if grid_parity:
                 grid_detail = f"stage_brc.grid, upload.grid_count, and extracted data_range.cpp/index.html JS agree on {len(grid_samples)} boundary sizes"
         else:
-            grid_detail = f"node eval failed (rc={js_grid_ok.returncode}): {js_grid_ok.stderr.strip()[:160]}"
+            grid_detail = f"node eval failed: {str(grid_err)[:160]}"
     check("brc-grid-math-parity", grid_parity, grid_detail)
 
     # 22. OpSec hygiene: no personal home paths, private/Tailscale SSH hosts, piracy links, secrets, or .claude/ gitlinks
     opsec_bad = [f for f in tracked_all if f.startswith(".claude/")]
-    opsec_bin_ext = {".webp", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".wasm", ".bin", ".z", ".mp3", ".wav", ".pdf"}
+    opsec_bin_ext = {".webp", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".wasm", ".bin", ".br", ".z", ".mp3", ".wav", ".pdf"}
     opsec_pats = (
         ("personal_home_path", re.compile(r"(?<![A-Za-z0-9_:])(?:/Users/|/home/)(?!00000001/|user/)[A-Za-z0-9._-]+/")),
         ("tailscale_or_ssh_host", re.compile(r"\b100\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\bssh\s+[a-z0-9._-]+@(?!host\b|example\b)|\bid_(?:rsa|ed25519|ecdsa)\b")),
@@ -409,11 +447,10 @@ def main() -> int:
         fp = ROOT / rel
         if not fp.is_file() or fp.suffix.lower() in opsec_bin_ext or fp.stat().st_size > 2_000_000:
             continue
-        txt = fp.read_text(errors="replace")
-        for label, pat in opsec_pats:
-            if pat.search(txt):
-                opsec_bad.append(f"{rel} ({label})")
-                break
+        txt = read_rel(rel)
+        hit = next((name for name, rx in opsec_pats if rx.search(txt)), None)
+        if hit:
+            opsec_bad.append(f"{rel} ({hit})")
     check(
         "opsec-no-personal-leaks",
         not opsec_bad,
@@ -444,9 +481,58 @@ def main() -> int:
         )
     check("re-toml-valid-and-relative", re_toml_ok, re_toml_detail)
 
+    # 24. RSX: cube_mask is masked by tex_used in get_program and load_program_db (prevents ~31% duplicate shader clones)
+    rsx_common = read_rel("src/runtime/rsx_common.cpp")
+    check(
+        "rsx-cube-mask-dedupe",
+        "cube_mask & used_tex" in rsx_gl and "e.r.cube_mask & used_tex" in rsx_common,
+        "get_program and load_program_db mask cube_mask by tex_used before hashing/translating",
+    )
+
+    # 25. RSX: fast FXC shader dialect is renderer-gated (Direct3D11|SwiftShader) and defaults off (0 Metal cache invalidation)
+    check(
+        "rsx-fast-fxc-renderer-gated",
+        "bool g_fast_fxc = false;" in rsx_common
+        and "Direct3D11|SwiftShader" in rsx_gl
+        and "gl_detect_fast_fxc" in rsx_gl,
+        "g_fast_fxc defaults false and activates only on Direct3D11/SwiftShader (or F1CE_FAST_FXC override)",
+    )
+
+    # 26. Saves: HLE save/delete triggers immediate IDBFS syncfs flush (no 5 s tab-close data-loss window)
+    hle_save = read_rel("src/runtime/hle_savedata.cpp")
+    check(
+        "saves-immediate-syncfs",
+        "Module.fceSaveNow" in hle_save and "Module['fceSaveNow']" in pre_web,
+        "hle_savedata.cpp triggers immediate Module.fceSaveNow() on save/delete completion",
+    )
+
+    # 27. WASM CPU: sched_yield batches emscripten_get_now() behind spin counter (prevents 15% FFI hotspot)
+    core_cpp = read_rel("src/runtime/core.cpp")
+    m_yield = re.search(r"int sched_yield\(void\)\s*\{(.*?)\n\}", core_cpp, re.S)
+    yield_body = re.sub(r"//[^\n]*", "", m_yield.group(1)) if m_yield else ""
+    yield_batched = (
+        "emscripten_get_now" in yield_body
+        and "if (n < 32 && ++n < 32) return 0;" in yield_body
+        and yield_body.find("if (n < 32 && ++n < 32) return 0;") < yield_body.find("emscripten_get_now")
+    )
+    check(
+        "sched-yield-batched-clock",
+        yield_batched,
+        "sched_yield gates emscripten_get_now() behind the 32-call spin batch counter",
+    )
+
     total = len(passes) + len(failures)
-    print(f"\n{total - len(failures)} passed, {len(failures)} failed")
-    return 1 if failures else 0
+    summary = f"PASS invariants: {total - len(failures)}/{total}" if not failures else f"FAIL invariants: {total - len(failures)} passed, {len(failures)} failed"
+    if quiet:
+        print(summary)
+    else:
+        print(f"\n{total - len(failures)} passed, {len(failures)} failed")
+    return (1 if failures else 0), summary
+
+
+def main() -> int:
+    rc, _ = run_invariants(quiet="--quiet" in sys.argv or "-q" in sys.argv)
+    return rc
 
 
 if __name__ == "__main__":

@@ -62,6 +62,9 @@ export class RoomCore {
     this.countdownMs = positiveMs(opts.countdownMs, READY_COUNTDOWN_MS);
     this.allReadyMs = positiveMs(opts.allReadyMs, READY_ALL_MS);
     this.helloTimeoutMs = positiveMs(opts.helloTimeoutMs, HELLO_TIMEOUT_MS);
+    this._now = opts.now ?? (() => Date.now());
+    this._setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    this._clearTimer = opts.clearTimer ?? ((id) => clearTimeout(id));
     this.nextAddr = 1;     // round-robin 1..254: a freed address is not handed straight to the next joiner
     this.hadHost = false;  // a host joined since the room was last empty (guards the host's pending claim on empty)
     this.trackCal = TRACK_TO_CAL[opts.track] || 1;
@@ -150,7 +153,7 @@ export class RoomCore {
       helloTimer: null,
     };
     // A socket that never completes HELLO is closed, so it cannot hold an /__admit claim or a slot forever.
-    me.helloTimer = setTimeout(() => {
+    me.helloTimer = this._setTimer(() => {
       me.helloTimer = null;
       if (me.joined || me.dead) return;
       me.dead = true;
@@ -176,7 +179,7 @@ export class RoomCore {
       const prevPhase = this.phase, prevHostReady = this.hostReady;
       const prev = me.presence;
       me.presence = body[0];
-      me.presenceAt = Date.now();
+      me.presenceAt = this._now();
       if (me.presence !== PRESENCE_LOBBY) me.ready = false;
       if (me.isHost !== false && me.presence !== PRESENCE_LOBBY) this.hostBeacons.clear();
       let finished = false;
@@ -184,7 +187,7 @@ export class RoomCore {
         this.raceInProgress = true;
         this.hostBeacons.clear();
         for (const m of this.members) { m.vote = 0; m.voteAt = 0; }
-      } else if (me.presence === PRESENCE_LOBBY && prev !== PRESENCE_LOBBY) {
+      } else if (me.presence === PRESENCE_LOBBY && (prev !== PRESENCE_LOBBY || this.raceInProgress)) {
         finished = this.maybeFinishRace();
       }
       const readyChanged = this.reconcileReady();
@@ -195,7 +198,7 @@ export class RoomCore {
       const cal = body[0];
       if (me.presence !== PRESENCE_RACING && (cal === 0 || CAL_TO_TRACK[cal])) {
         me.vote = cal;
-        me.voteAt = cal ? Date.now() : 0;
+        me.voteAt = cal ? this._now() : 0;
         this.resolveVotes(0);
       }
       return !me.dead;
@@ -233,7 +236,7 @@ export class RoomCore {
     }
     for (const m of to) m.send(out);
     if (!me.dead && body[8] === K_DGRAM && body.length >= 13 && isBcast && !this.raceInProgress) {
-      const nowMs = Date.now();
+      const nowMs = this._now();
       if (me.isHost) {
         const key = `${view.getUint16(9, true)}:${view.getUint16(11, true)}`;
         this.hostBeacons.delete(key);
@@ -257,7 +260,7 @@ export class RoomCore {
   // WebRTC signaling relay: only to the addressed member, with the sender's address stamped in; anything else drops.
   signal(me, body, view) {
     if (body.length < 5 || body.length > 5 + SIGNAL_MAX_PAYLOAD || body[4] < 1 || body[4] > 4) return;
-    const now = Date.now();
+    const now = this._now();
     if (now - me.sigWindowStart >= SIGNAL_WINDOW_MS) { me.sigWindowStart = now; me.sigCount = 0; }
     if (me.sigCount >= SIGNAL_MAX_PER_WINDOW) return;
     me.sigCount++;
@@ -282,15 +285,19 @@ export class RoomCore {
     const ghost = me.nonce !== 0n && this.members.find((m) => m.nonce === me.nonce);
     // Removed without its own broadcast: the join below sends the new list, so $rooms never sees a 1 -> 0 -> 1 flicker
     // (which would drop the room's seniority and could free the site for a racing claim).
+    let ghostHadVote = false, ghostWasHost = false, ghostHadReady = false;
     if (ghost) {
       this.log(`room: ${me.name} reconnected, evicting ghost ${ipStr(ghost.addr)}`);
+      ghostHadVote = ghost.vote > 0;
+      ghostWasHost = ghost.isHost;
+      ghostHadReady = ghost.ready || this.countdownEnd > 0;
       ghost.dead = true;
       this.members.splice(this.members.indexOf(ghost), 1);
       try { ghost.close?.(); } catch (err) { this.log(`room: close failed for ${ghost.who}: ${err?.message || err}`); }
     }
     if (this.members.length >= ROOM_MAX) return reject("room full");
     const used = new Set(this.members.map((m) => m.addr));
-    const nowMs = Date.now();
+    const nowMs = this._now();
     // Preserve virtual LAN IP across transient WS reconnects for the same tab nonce (ONLINE.BIN caches cellNetCtl IP once at boot).
     if (me.nonce !== 0n) {
       const prevAddr = ghost ? ghost.addr : (this.recentNonces.get(me.nonce)?.expiresAt > nowMs ? this.recentNonces.get(me.nonce).addr : 0);
@@ -303,16 +310,24 @@ export class RoomCore {
     }
     if (!me.addr) return reject("room full");
     if (!me.send(frame(F_WELCOME, u32(me.addr)))) {
-      if (ghost) this.membersChanged();
+      if (ghost) {
+        if (this.members.length === 0) this.raceInProgress = false;
+        if (ghostWasHost || this.members.length === 0 || !this.hasHost) this.hostBeacons.clear();
+        this.membersChanged();
+        if (this.members.length > 0) this.maybeFinishRace();
+        if (ghostHadVote && this.members.length > 0) this.resolveVotes(this.trackMode);
+        if (ghostHadReady || this.members.some((m) => m.capTrack)) this.reconcileReady();
+      }
       return false;
     }
     me.joined = true;
-    me.presenceAt = Date.now();
-    if (me.helloTimer) { clearTimeout(me.helloTimer); me.helloTimer = null; }
+    me.presenceAt = this._now();
+    if (me.helloTimer !== null) { this._clearTimer(me.helloTimer); me.helloTimer = null; }
     if (me.isHost !== false) this.hadHost = true;
     this.members.push(me);
     this.log(`room: ${me.name} joined as ${ipStr(me.addr)} from ${me.who} (${this.members.length} members)`);
     this.membersChanged();
+    if (ghostHadVote) this.resolveVotes(this.trackMode);
     if (me.capTrack) {
       me.send(this.trackFrame());
       me.send(this.readyFrame());
@@ -323,14 +338,14 @@ export class RoomCore {
 
   // The connection is gone (closed by either side). Safe to call more than once.
   leave(me) {
-    if (me.helloTimer) { clearTimeout(me.helloTimer); me.helloTimer = null; }
+    if (me.helloTimer !== null) { this._clearTimer(me.helloTimer); me.helloTimer = null; }
     const at = this.members.indexOf(me);
     if (at < 0) return;
     const hadReady = me.ready || this.countdownEnd > 0;
     const hadVote = me.vote > 0;
     this.members.splice(at, 1);
     if (me.nonce !== 0n && me.addr) {
-      const nowMs = Date.now();
+      const nowMs = this._now();
       this.recentNonces.set(me.nonce, { addr: me.addr, expiresAt: nowMs + 15_000 });
       if (this.recentNonces.size > 64) {
         for (const [k, v] of this.recentNonces) if (v.expiresAt <= nowMs) this.recentNonces.delete(k);
@@ -394,8 +409,8 @@ export class RoomCore {
   }
 
   clearCountdown() {
-    if (this.countdownTimer) {
-      clearTimeout(this.countdownTimer);
+    if (this.countdownTimer !== null) {
+      this._clearTimer(this.countdownTimer);
       this.countdownTimer = null;
     }
     this.countdownEnd = 0;
@@ -403,7 +418,7 @@ export class RoomCore {
     this.heldForHost = false;
   }
 
-  readyFrame(now = Date.now()) {
+  readyFrame(now = this._now()) {
     const rem = this.countdownEnd > now ? Math.max(0, Math.round(this.countdownEnd - now)) : 0;
     return frame(F_READY, cat(
       u32(rem, this.members.length),
@@ -415,7 +430,7 @@ export class RoomCore {
   // Ready state from presence: only lobby members count toward ready; a member booting for < BOOT_CAP_MS keeps the
   // countdown from going fast, and a booting host holds F_START until it reaches the lobby (or its boot cap ends).
   // Never start a race when the room has no host or while anyone is still racing/loading/on results (PRESENCE_RACING).
-  readyState(now) {
+  readyState(now = this._now()) {
     const lobby = this.members.filter((m) => m.presence === PRESENCE_LOBBY);
     const booting = (m) => m.presence === PRESENCE_BOOTING && now - m.presenceAt < BOOT_CAP_MS;
     const anyRacing = this.members.some((m) => m.presence === PRESENCE_RACING);
@@ -428,14 +443,14 @@ export class RoomCore {
     };
   }
 
-  armCountdown(now) {
-    if (this.countdownTimer) clearTimeout(this.countdownTimer);
+  armCountdown(now = this._now()) {
+    if (this.countdownTimer !== null) this._clearTimer(this.countdownTimer);
     const delay = Math.max(10, this.countdownEnd - now);
-    this.countdownTimer = setTimeout(() => this.fireStart(), delay);
+    this.countdownTimer = this._setTimer(() => this.fireStart(), delay);
     this.countdownTimer?.unref?.();
   }
 
-  broadcastReady(gen, now) {
+  broadcastReady(gen, now = this._now()) {
     const f = this.readyFrame(now);
     for (const m of [...this.members]) {
       m.send(f);
@@ -447,7 +462,7 @@ export class RoomCore {
   reconcileReady() {
     const prevPhase = this.phase, prevHostReady = this.hostReady;
     const gen = ++this.readyGen;
-    const now = Date.now();
+    const now = this._now();
     const { active, allReady, hostBootEnd } = this.readyState(now);
     if (active) {
       if (this.heldForHost && hostBootEnd <= now) {   // the held host arrived: the countdown starts over
@@ -455,15 +470,14 @@ export class RoomCore {
         this.countdownEnd = 0;
         this.baseCountdownEnd = 0;
       }
-      if (!this.baseCountdownEnd || this.baseCountdownEnd <= now) {
+      if (!this.countdownEnd) {
         this.baseCountdownEnd = now + this.countdownMs;
-      }
-      const targetMs = allReady ? this.allReadyMs : this.countdownMs;
-      if (!this.countdownEnd || (allReady && this.countdownEnd - now > this.allReadyMs)) {
-        this.countdownEnd = now + targetMs;
-      } else if (!allReady && this.countdownEnd - now <= this.allReadyMs) {
+        this.countdownEnd = now + (allReady ? this.allReadyMs : this.countdownMs);
+      } else if (allReady && this.countdownEnd - now > this.allReadyMs) {
+        this.countdownEnd = now + this.allReadyMs;
+      } else if (!allReady && this.countdownEnd < this.baseCountdownEnd) {
         // Restore the remaining original countdown deadline instead of resetting to a fresh 30s (blocks ready-spam stall).
-        this.countdownEnd = Math.max(this.baseCountdownEnd, now + this.allReadyMs);
+        this.countdownEnd = this.baseCountdownEnd;
       }
       this.armCountdown(now);
     } else {
@@ -478,7 +492,7 @@ export class RoomCore {
   fireStart() {
     const prevPhase = this.phase, prevHostReady = this.hostReady;
     const gen = ++this.readyGen;
-    const now = Date.now();
+    const now = this._now();
     this.clearCountdown();
     const n = this.members.length;
     const { active, hostBootEnd } = this.readyState(now);

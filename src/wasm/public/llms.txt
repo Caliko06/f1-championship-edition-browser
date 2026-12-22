@@ -1,0 +1,17 @@
+# f1champs.cc — F1 Championship Edition (PS3) in the Browser
+
+> Formula One Championship Edition (Sony PlayStation 3, 2007, Studio Liverpool) running natively in a desktop browser tab at https://f1champs.cc/ with no emulator. Built by Caliko06 (https://github.com/Caliko06).
+
+## Architecture
+- Static PowerPC64 + Cell SPU recompilation of EBOOT.BIN and ONLINE.BIN to C++ and WebAssembly (f1ce.wasm, f1ce_online.wasm, ~5 MB Brotli-11), built on the community F1_CE_PS3 recompilation.
+- Custom PS3 RSX-to-WebGL 2 renderer at 1920x1080 with 4x MSAA and 48 kHz Cell AudioWorklet.
+- 11 GB Blu-ray disc streamed on demand from Cloudflare R2 via exact 1 MiB Range reads + Brotli grid chunks, cached in OPFS.
+- Grand Prix Online multiplayer lobbies powered by Cloudflare Durable Objects WebSockets.
+
+## Pages
+- [Play F1 Championship Edition](https://f1champs.cc/)
+- [How it works](https://f1champs.cc/how-it-works/) ([Markdown](https://f1champs.cc/how-it-works.md))
+- [FAQ](https://f1champs.cc/faq/) ([Markdown](https://f1champs.cc/faq.md))
+
+## Source
+- [Source code](https://github.com/Caliko06/f1-championship-edition-browser)

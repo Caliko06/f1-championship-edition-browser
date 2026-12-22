@@ -12,8 +12,33 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 BRC_RE = re.compile(r"^/PS3_GAME/.+\.brc/\d+$")
 UNSATISFIABLE = "416"
+# Mirrors deploy/worker.mjs: brotli -q 11 siblings (<name>.br) served as-is to a GET that accepts br, and
+# f1ce*.wasm?v=<hex stamp> answered immutable so V8 keeps the wasm code cache; the bare URL stays uncached.
+PRECOMPRESSED = {"/f1ce.wasm": "application/wasm", "/f1ce_online.wasm": "application/wasm",
+                 "/shader_seed.bin": "application/octet-stream"}
+VERSIONED = ("/f1ce.wasm", "/f1ce_online.wasm")
+VERSION_RE = re.compile(r"^[0-9a-fA-F]{8,64}$")
+IMMUTABLE = "public, max-age=31536000, immutable"
+
+
+def accepts_br(value):
+    for part in (value or "").split(","):
+        coding, *params = [x.strip() for x in part.strip().lower().split(";")]
+        q = next((x for x in params if x.startswith("q=")), None)
+        try:
+            if coding == "br" and (q is None or float(q[2:]) > 0):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def is_versioned(raw):
+    path, _, query = raw.partition("?")
+    v = urllib.parse.parse_qs(query).get("v", [""])[0]
+    return path in VERSIONED and bool(VERSION_RE.match(v))
 HOST_LAST, HOST_WARNED = {}, False
-ONLINE_PREFIXES = ("/rooms", "/room", "/practice")
+ONLINE_PREFIXES = ("/rooms", "/room", "/practice", "/names")
 DEV_SERVER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy", "dev_server.mjs")
 
 
@@ -157,7 +182,8 @@ class Handler(SimpleHTTPRequestHandler):
         ".html": "text/html", ".htm": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
         ".wasm": "application/wasm", ".data": "application/octet-stream", ".json": "application/json",
         ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
-        ".ico": "image/x-icon", ".wad": "application/octet-stream", ".bin": "application/octet-stream",
+        ".ico": "image/x-icon", ".webp": "image/webp", ".txt": "text/plain", ".xml": "application/xml",
+        ".webmanifest": "application/manifest+json", ".wad": "application/octet-stream", ".bin": "application/octet-stream",
         ".awb": "application/octet-stream",
     }
 
@@ -167,11 +193,17 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("X-Content-Type-Options", "nosniff")
         req_path = getattr(self, "path", "").split("?", 1)[0]
-        if req_path in ("/f1ce.js", "/f1ce_online.js"):
+        if getattr(self, "status", 0) in (200, 206, 304) and is_versioned(getattr(self, "path", "")):
+            self.send_header("Cache-Control", IMMUTABLE)
+        elif req_path in ("/f1ce.js", "/f1ce_online.js"):
             self.send_header("Cache-Control", "no-cache")
         else:
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
+
+    def send_response(self, code, message=None):
+        self.status = code
+        super().send_response(code, message)
 
     def send_json(self, obj, status=200):
         body = json.dumps(obj).encode()
@@ -188,6 +220,16 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def read_exact(self, length):
+        # rbufsize = 0 makes rfile a raw SocketIO whose read(n) may return short on TCP-split POST bodies.
+        buf = bytearray()
+        while len(buf) < length:
+            chunk = self.rfile.read(length - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        return bytes(buf)
 
     def read_content_length(self, cap):
         raw_len = self.headers.get("Content-Length")
@@ -207,7 +249,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_text(503, "online backend unavailable\n")
         if addr is None:
             if raw_path == "/rooms" and self.command in ("GET", "HEAD"):
-                return self.send_json({"active": None, "rooms": []})
+                return self.send_json({"active": None, "rooms": [], "players": 0})
             return self.send_text(503, "online backend unavailable\n")
         if self.headers.get("Upgrade", "").lower() == "websocket":
             return self.proxy_ws(addr)
@@ -219,7 +261,7 @@ class Handler(SimpleHTTPRequestHandler):
         except ValueError as err:
             complain("proxy content-length", err)
             return self.send_text(400, "invalid content-length\n")
-        body = self.rfile.read(length) if length > 0 else None
+        body = self.read_exact(length) if length > 0 else None
         fwd = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection", "content-length")}
         fwd["Host"] = f"{addr[0]}:{addr[1]}"
         conn = http.client.HTTPConnection(addr[0], addr[1], timeout=15)
@@ -316,7 +358,7 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError as err:
                 complain("perf content-length", err)
                 return self.send_text(400, "invalid content-length\n")
-            body = self.rfile.read(length) if length > 0 else b""
+            body = self.read_exact(length) if length > 0 else b""
             line = host_line().encode()
             with open(os.path.join(self.directory, "..", "perf.log"), "ab") as f:
                 f.write(body + line)
@@ -352,6 +394,17 @@ class Handler(SimpleHTTPRequestHandler):
         path = self.translate_path(self.path)
         if os.path.isdir(path):
             return super().send_head()
+        if (url_path in PRECOMPRESSED and self.command == "GET" and not self.headers.get("Range")
+                and accepts_br(self.headers.get("Accept-Encoding"))):
+            fp = self.open_br_sibling(path)
+            if fp is not None:
+                self.send_response(200)
+                self.send_header("Content-Type", PRECOMPRESSED[url_path])
+                self.send_header("Content-Encoding", "br")
+                self.send_header("Vary", "accept-encoding")
+                self.send_header("Content-Length", str(os.fstat(fp.fileno()).st_size))
+                self.end_headers()
+                return fp
         try:
             fp = open(path, "rb")
         except OSError:
@@ -389,6 +442,16 @@ class Handler(SimpleHTTPRequestHandler):
             fp.close()
             raise
 
+    # <path>.br, only while it is at least as new as <path>: deploy.py leaves f1ce.wasm.br in the site dir and a later
+    # local build rewrites f1ce.wasm, so an older sibling is a previous engine, never served in its place.
+    def open_br_sibling(self, path):
+        try:
+            if os.stat(path + ".br").st_mtime < os.stat(path).st_mtime:
+                return None
+            return open(path + ".br", "rb")
+        except OSError:
+            return None
+
     # /PS3_GAME/<path>.brc/<i>: brotli of reader grid chunk i (tools/stage_brc.py, staged under <site>/brc/).
     def send_brc(self, url_path):
         parts = url_path.lstrip("/").split("/")
@@ -408,13 +471,17 @@ class Handler(SimpleHTTPRequestHandler):
         return fp
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64
+
+
 def main(argv):
     directory = argv[1] if len(argv) > 1 else "."
     port = int(argv[2]) if len(argv) > 2 else 8080
     host = argv[3] if len(argv) > 3 else "127.0.0.1"
     if not os.path.isdir(directory):
         sys.exit(f"serve.py: not a directory: {directory}")
-    server = ThreadingHTTPServer((host, port), lambda *a, **kw: Handler(*a, directory=directory, **kw))
+    server = Server((host, port), lambda *a, **kw: Handler(*a, directory=directory, **kw))
     server.daemon_threads = True
 
     def on_term(*_):

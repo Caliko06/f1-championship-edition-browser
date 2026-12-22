@@ -1,6 +1,6 @@
 // Dumps the disc's encrypted USRDIR/EBOOT.BIN (and ONLINE.BIN) to a plain PPU ELF, using the upstream decryptor
-// unchanged, and prints the image hash it checks against. Build:
-//   c++ -std=c++17 -O2 -o tools/dump_elf tools/dump_elf.cpp up/runtime/self_decrypt.cpp
+// the runtime itself uses, and prints the image hash it checks against. Build:
+//   c++ -std=c++17 -O2 -I src -o tools/dump_elf tools/dump_elf.cpp src/runtime/self_decrypt.cpp (src/wasm/data.cmake builds it)
 #include <cstdio>
 #include <vector>
 #include "runtime/self_decrypt.h"

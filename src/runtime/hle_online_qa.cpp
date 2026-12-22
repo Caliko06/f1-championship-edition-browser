@@ -50,7 +50,6 @@ std::atomic<u64> g_race_running_us{0};
 std::atomic<bool> g_any_car_moved{false};
 std::atomic<bool> g_fast_finish_fired{false};
 std::atomic<int> g_pending_track_cal{0};
-std::atomic<int> g_last_opt_cal{0};
 std::atomic<u64> g_edit_settings_until_us{0};
 
 bool is_served_chill_cal(int cal) {
@@ -160,6 +159,72 @@ bool is_dead_psn_svml(const std::string& name) {
            name.find("NP_") != std::string::npos ||
            name.find("PSN") != std::string::npos;
 }
+
+// ---- S2 direct create / join (F1CE_ONLINE_DIRECT, default 1; 0 = the pad macros below) ----
+// The host's unityLocalHome -> CreateGameForm -> Blank -> CreateGameFormG walk (3.3 s at 1x, measured 2026-12-08) and
+// the joiner's unityLocalHome + ListGames CROSS waits are replaced by the calls those pages end in, made from the game
+// loop (online_ticks_probe, 0x342214) once the page navigator is idle. ONLINE.BIN addresses (TOC 0x7558C0, OPDs read
+// from the ELF): g_pUnity = ld32(0x11027580) -> 0x1100D290 (vt+40 = 0x5488B4 SetGameDesc, state +180, 5 = idle),
+// g_SVMLApp = ld32(0x11018128), pageNav = ld32(app + 68) (vt+12 = 0x5FFCB0 IsPageLoaded, vt+20 = 0x600F3C NavigateTo),
+// g_FormCallbackObj 0x10489FA0 (vt+8 = 0x3440A0 OnFormPairs), OnlineGameOptions 0x104898E8, CREATEGAME_PAGE 0x1048BE20.
+constexpr u32 kOnlineToc = 0x007558C0;
+constexpr u32 kUnityPtr = 0x11027580, kUnityLocal = 0x1100D290, kSvmlAppPtr = 0x11018128, kGameListPtr = 0x1100CBA4;
+constexpr u32 kFormCallback = 0x10489FA0, kGameOptions = 0x104898E8, kCreatePageNum = 0x1048BE20;
+
+bool online_direct_enabled() {
+    static const bool v = [] {
+        const char* e = getenv("F1CE_ONLINE_DIRECT");
+        return !e || (e[0] && e[0] != '0');
+    }();
+    return v;
+}
+
+std::atomic<bool> g_s2_host_armed{false};
+std::atomic<bool> g_s2_host_nav_pending{false};   // CREATE_GAME is dispatched: the next page from Home is NewGameInit
+std::atomic<u64> g_s2_host_armed_us{0};
+std::atomic<bool> g_s2_join_armed{false};
+std::atomic<u64> g_s2_join_armed_us{0};
+std::atomic<int> g_s2_join_submits{0};
+
+// Calls ONLINE.BIN code at pc (not an OPD) on a fresh frame below the probe's and leaves every register as it was.
+u64 online_call(PPUContext& c, u32 pc, std::initializer_list<u64> args) {
+    const PPUContext saved = c;
+    int i = 0;
+    for (u64 a : args) c.r[3 + i++] = a;
+    c.r[1] = (saved.r[1] - 0x400) & ~0xFull;   // past the 288-byte red zone of the probed function
+    st64((u32)c.r[1], saved.r[1]);
+    c.r[2] = kOnlineToc;
+    call_indirect(c, pc);
+    const u64 r = c.r[3];
+    c = saved;
+    return r;
+}
+
+u32 s2_guest_string(const char* s) {
+    const u32 n = (u32)strlen(s);
+    const u32 ea = mem::alloc(n + 1, 16);
+    memcpy(gmem(ea), s, n + 1);
+    return ea;
+}
+
+// (g_auto_pad_mtx held) the host's legacy CREATE GAME presses on unityLocalHome
+void queue_host_create_macro() {
+    queue_page_step(0.38, 0.08, 0x40, 0, 3);  // DOWN -> CREATE GAME (earlier presses drop into JOIN GAME)
+    queue_page_step(0.05, 0.10, 0, 0x40, 6);  // CROSS
+    // backup if a loaded machine dropped the first DOWN (dropped on page change once CREATE GAME opens)
+    queue_page_step(0.70, 0.08, 0x40, 0, 3);
+    queue_page_step(0.05, 0.10, 0, 0x40, 6);
+}
+
+u64 new_game_init_packed_string() {
+    static u32 s_ea = 0;
+    return alloc_packed_svml(s_ea, "HOST_SVML/Local/unityLocalNewGameInit.svml");
+}
+
+u64 list_games_packed_string() {
+    static u32 s_ea = 0;
+    return alloc_packed_svml(s_ea, "HOST_SVML/Local/unityLocalListGames.svml");
+}
 }
 
 bool contains_ci(const std::string& hay, const char* needle) {
@@ -195,7 +260,7 @@ bool ends_with_ci(const std::string& s, const char* suf) {
 void online_wad_probe(PPUContext& c) {
     const u32 addr = (u32)c.r[4], len = (u32)(c.r[4] >> 32);
     if (len < 5 || len > 256 || !mem::readable(addr, len)) return;
-    const std::string name = gstr(addr, len);
+    std::string name = gstr(addr, len);
     const auto redirect = [&](u64 packed, const char* target) {
         c.r[4] = packed;
         st64((u32)(c.r[1] + 232), packed);   // sub_0004B010 @ 0x4B048 already spilled r4 here; sub_0001E578 reads r1+0xE8
@@ -219,11 +284,28 @@ void online_wad_probe(PPUContext& c) {
                                   : (qr && *qr ? qr : (cal >= 1 && cal <= 18 ? kCal[cal] : ""));
         if (!track.empty()) host::track_warm((track + ".wad").c_str());   // the page skips a repeat
     }
+    // S2 joiner: the first unityLocalHome (only AMIWING=false + menu buttons) is skipped straight to ListGames, whose
+    // BrowserData starts the LAN FindGames query; online_s2_tick joins the first record. Everything below sees ListGames.
+    static bool did_home_join = false;   // the joiner's first unityLocalHome was handled (pad retry or S2 redirect)
+    const bool s2_auto = is_svml && quick_online_enabled() && online_direct_enabled() && !getenv("F1CE_ONLINE_MANUAL") &&
+                         !g_ever_entered_lobby.load(std::memory_order_acquire);
+    if (is_svml &&
+        (ends_with_ci(name, "/unitylocallistgames.svml") || ends_with_ci(name, "/unitylocalcreategameform.svml")) &&
+        g_s2_host_nav_pending.exchange(false, std::memory_order_acq_rel)) {
+        redirect(new_game_init_packed_string(), "HOST_SVML/Local/unityLocalNewGameInit.svml (s2)");
+        name = "HOST_SVML/Local/unityLocalNewGameInit.svml";
+    }
+    if (s2_auto && !did_home_join && ends_with_ci(name, "/unitylocalhome.svml")) {
+        const char* role_env = getenv("F1CE_NET_ROLE");
+        if (role_env && std::string(role_env) == "join") {
+            did_home_join = true;
+            if (online_qa_enabled()) fprintf(stderr, "[qa] svml %s\n", name.c_str());
+            redirect(list_games_packed_string(), "HOST_SVML/Local/unityLocalListGames.svml (s2)");
+            name = "HOST_SVML/Local/unityLocalListGames.svml";
+        }
+    }
     const bool is_master_sr = ends_with_ci(name, "/unitylocalmasterlobbysr.svml") || ends_with_ci(name, "/unitylocalmasterlobby.svml");
     const bool is_peer_sr = ends_with_ci(name, "/unitylocalpeerlobbysr.svml") || ends_with_ci(name, "/unitylocalpeerlobby.svml");
-    const bool is_lobby_sub = contains_ci(name, "editsettings") || contains_ci(name, "gamedetails") ||
-                              contains_ci(name, "selectteam") || contains_ci(name, "configurewings") ||
-                              contains_ci(name, "chat");
     const bool is_lobby_leave = contains_ci(name, "leavemasterlobby") || contains_ci(name, "leavepeerlobby") ||
                                 contains_ci(name, "kicked") || contains_ci(name, "jointimeout") ||
                                 contains_ci(name, "errorresolve") || contains_ci(name, "discon") ||
@@ -263,7 +345,6 @@ void online_wad_probe(PPUContext& c) {
             if (is_lobby_leave || g_ever_entered_lobby.load(std::memory_order_acquire))
                 net_send_role(false);
         }
-        (void)is_lobby_sub;
     }
     static bool did_home_redirect = false;
     if (is_dead_psn_svml(name)) {
@@ -295,11 +376,15 @@ void online_wad_probe(PPUContext& c) {
         if (is_master_sr || is_peer_sr || ends_with_ci(name, "/unitylocalhome.svml") ||
             ends_with_ci(name, "/unitylocallistgames.svml") ||
             ends_with_ci(name, "/unitylocalgamelist.svml") || contains_ci(name, "unitylocalnewgameinit") ||
-            contains_ci(name, "startcountdown") || contains_ci(name, "startrace") || is_lobby_leave)
+            contains_ci(name, "unitylocaljoingamepopup") || contains_ci(name, "startcountdown") ||
+            contains_ci(name, "startrace") || is_lobby_leave)
             frontend_handoff_end();
         if (ends_with_ci(name, ".svml") && !ends_with_ci(name, "/unitylocalgamelist.svml")) {
             g_in_joinlist.store(false, std::memory_order_release);
         }
+        // S2 arms are tied to the page they were armed on: any other page drops them
+        if (is_svml && !ends_with_ci(name, "/unitylocalhome.svml")) g_s2_host_armed.store(false, std::memory_order_release);
+        if (is_svml && !ends_with_ci(name, "/unitylocallistgames.svml")) g_s2_join_armed.store(false, std::memory_order_release);
         if (!did_start && ends_with_ci(name, "/start.svml")) {
             did_start = true;
             std::lock_guard lk(g_auto_pad_mtx);
@@ -336,11 +421,13 @@ void online_wad_probe(PPUContext& c) {
                 std::lock_guard lk(g_auto_pad_mtx);
                 g_auto_pad.clear();
                 if (role == "host") {
-                    queue_page_step(0.38, 0.08, 0x40, 0, 3);  // DOWN -> CREATE GAME (earlier presses drop into JOIN GAME)
-                    queue_page_step(0.05, 0.10, 0, 0x40, 6);  // CROSS
-                    // backup if a loaded machine dropped the first DOWN (dropped on page change once CREATE GAME opens)
-                    queue_page_step(0.70, 0.08, 0x40, 0, 3);
-                    queue_page_step(0.05, 0.10, 0, 0x40, 6);
+                    if (s2_auto) {   // online_s2_tick creates the game; it falls back to the presses on failure
+                        g_s2_host_armed_us.store(time_usec(), std::memory_order_release);
+                        g_s2_host_armed.store(true, std::memory_order_release);
+                        fprintf(stderr, "[net] s2: host direct create armed\n");
+                    } else {
+                        queue_host_create_macro();
+                    }
                 }
                 // join: the joinlist retry below presses JOIN GAME (a single CROSS was dropped on a busy machine)
             }
@@ -374,7 +461,6 @@ void online_wad_probe(PPUContext& c) {
             queue_page_step(0.05, 0.10, 0, 0x40, 6);                                                  // CROSS -> MasterLobby
         }
         const bool is_joinlist = ends_with_ci(name, "/unitylocallistgames.svml") || ends_with_ci(name, "/unitylocalgamelist.svml");
-        static bool did_home_join = false;
         // the joiner's single CROSS on unityLocalHome (JOIN GAME) is dropped on a loaded machine and the page then sits
         // forever: keep re-pressing CROSS until another page opens, like the ListGames retry.
         // Only arm on the initial auto-login pass so returning to unityLocalHome after a race never mashes CROSS.
@@ -403,9 +489,16 @@ void online_wad_probe(PPUContext& c) {
             // Only auto-join from ListGames on initial entry: if the player intentionally left the lobby later,
             // never drag them back into the lobby by mashing CROSS.
             if (role == "join" && is_joinlist && !g_ever_entered_lobby.load(std::memory_order_acquire)) {
+                // S2: online_s2_tick joins the first LAN record; the CROSS retries only start if it has not within 3 s
+                const bool s2_join = s2_auto && ends_with_ci(name, "/unitylocallistgames.svml") &&
+                                     g_s2_join_submits.load(std::memory_order_acquire) < 5;
+                if (s2_join) {
+                    g_s2_join_armed_us.store(time_usec(), std::memory_order_release);
+                    g_s2_join_armed.store(true, std::memory_order_release);
+                }
                 g_in_joinlist.store(true, std::memory_order_release);
                 g_joinlist_tries.store(0, std::memory_order_release);
-                g_joinlist_next_us.store(time_usec() + 120000ull, std::memory_order_release);
+                g_joinlist_next_us.store(time_usec() + (s2_join ? 3'000'000ull : 120000ull), std::memory_order_release);
             }
             if (is_lobby_page) {
                 g_in_joinlist.store(false, std::memory_order_release);
@@ -423,6 +516,140 @@ void online_wad_probe(PPUContext& c) {
     }
     if (online_qa_enabled() && is_svml)
         fprintf(stderr, "[qa] svml %s\n", name.c_str());
+}
+
+namespace {
+// Host: what CreateGameFormG.svml's GameCreateForm submit does (UnityBrowser::OnFormSubmit 0x52D22C), without walking
+// Home -> CreateGameForm -> Blank -> CreateGameFormG. The CREATE_GAME command then opens its success_href
+// (unityLocalNewGameInit) itself, 0.2 s later (2026-12-08). Returns false when a check fails.
+bool s2_host_create(PPUContext& c, u32 nav) {
+    static u32 req = 0, pairs = 0, cmd = 0, err = 0, has_err = 0, url = 0, cal_val = 0;
+    if (!req) {
+        req = mem::alloc(0x1C0, 16);
+        pairs = mem::alloc(11 * 8, 16);
+        cmd = mem::alloc(0x180, 16);
+        err = mem::alloc(16, 16);
+        has_err = mem::alloc(16, 16);
+        url = s2_guest_string("file://:0/HOST_SVML/Local/unityLocalNewGameInit.svml");
+        cal_val = mem::alloc(8, 16);
+        // the POST of CreateGameFormG as left by a real submit (OnlineGameOptions at NewGameInit, measured 2026-12-08:
+        // 8 1 <cal> 0 3 1 0 1 0 0, GameStats bytes 02 00 00 00 00 01 00..): 8 players, GP, collisions on
+        static const char* const kKeys[11] = {"MAXPLAYERS", "NUMPLAYERS", "GAMELEVEL", "RULESET", "GENERICFIELD1",
+                                              "GENERICFIELD2", "GENERICFIELD3", "GENERICFIELD4", "GENERICFIELD5",
+                                              "GENERICFIELD6", "GAMESTATS"};
+        static const char* const kVals[11] = {"8", "1", "", "0", "3", "1", "0", "1", "0", "0", "200001000000000000000"};
+        for (int i = 0; i < 11; i++) {
+            st32(pairs + i * 8, s2_guest_string(kKeys[i]));
+            st32(pairs + i * 8 + 4, i == 2 ? cal_val : s2_guest_string(kVals[i]));
+        }
+    }
+    // circuit: the room's pick (F_TRACK) unless it is the HELLO default 1 while F1CE_GP_CAL names another (as did_form2)
+    const int gp_cal = getenv("F1CE_GP_CAL") ? std::max(1, std::min(18, atoi(getenv("F1CE_GP_CAL")))) : 1;
+    const int pend = g_pending_track_cal.load(std::memory_order_acquire);
+    if (is_served_chill_cal(gp_cal) && (pend == 0 || (pend == 1 && gp_cal != 1)))
+        g_pending_track_cal.store(gp_cal, std::memory_order_release);
+    const int p2 = g_pending_track_cal.load(std::memory_order_acquire);
+    const int cal = p2 >= 1 && p2 <= 18 ? p2 : gp_cal;
+    snprintf((char*)gmem(cal_val), 8, "%d", cal);
+
+    st32(kCreatePageNum, 1);   // CREATEGAME_PAGE pagenum=1, else F1CGREDIRECT (0x393354) leaves to LeaveMasterLobby
+    // PLAYERSKILLLEVEL (+12) has no pair handler in 0x3440A0 and is -1 until the form pages run: 0x2F784C rejects < 0
+    if ((s32)ld32(kGameOptions + 12) < 0) st32(kGameOptions + 12, 0);
+    const u32 core = (u32)online_call(c, 0x00541CE0, {});
+    const u32 tmpl = core ? (u32)online_call(c, 0x00542B3C, {core}) : 0;
+    if (tmpl && mem::readable(tmpl, 0x1C0)) memcpy(gmem(req), gmem(tmpl), 0x1C0);
+    else memset(gmem(req), 0, 0x1C0);
+    const u64 ok_pairs = online_call(c, 0x003440A0, {kFormCallback, pairs, 11, req});   // options + packs req
+    const u64 ok_opts = online_call(c, 0x002F784C, {kGameOptions});
+    if ((u32)ok_pairs != 1 || (u32)ok_opts != 1) {
+        fprintf(stderr, "[net] s2: host create rejected (pairs=%u options=%u):", (u32)ok_pairs, (u32)ok_opts);
+        for (int k = 0; k < 10; k++) fprintf(stderr, " %d", (s32)ld32(kGameOptions + k * 4));
+        fprintf(stderr, ", pad fallback\n");
+        return false;
+    }
+    online_call(c, 0x005488B4, {kUnityLocal, req, 0});
+    // UnityLocal CREATE_GAME (0x0F): cmdParams {u32 pageNav; CmdObj (success_href[0x101], linkOption @+260); +268; +272}
+    memset(gmem(cmd), 0, 0x180);
+    st32(cmd, nav);
+    const u32 obj = cmd + 4;
+    online_call(c, 0x0053083C, {obj});
+    online_call(c, 0x005308CC, {obj, url});
+    online_call(c, 0x00530900, {obj, 0});
+    st32(err, 0), st32(err + 4, 0), st32(err + 8, 0xFFFFFFFFu);   // as sub_00010400 (0x6ABEE8)
+    st32(has_err, 0);
+    const u32 mgr = (u32)online_call(c, 0x00530BF4, {});
+    if (mgr) online_call(c, 0x005314C0, {mgr, 0x0F, 0, cmd, err, has_err});
+    online_call(c, 0x00530788, {obj});
+    if (!mgr || (ld32(has_err) >> 24)) {
+        fprintf(stderr, "[net] s2: host CREATE_GAME failed (mgr=%08x err=%u)\n", mgr, ld32(has_err) >> 24);
+        return false;
+    }
+    fprintf(stderr, "[net] s2: host direct create cal=%d (%.2f s after Home)\n", cal,
+            (time_usec() - g_s2_host_armed_us.load(std::memory_order_acquire)) / 1e6);
+    return true;
+}
+
+// Joiner: the first LAN record in g_GameListCache (ld32(0x1100CBA4) + 4: records +28, count +32, 492 bytes each, +300
+// = 0 for LAN; 0x538F9C) with a free slot. ListGames' own CROSS then joins it (SetGameDesc + JoinGamePopUp, 0x539508).
+bool s2_join_record_ready() {
+    const u32 cache = ld32(kGameListPtr);
+    if (!cache || !mem::readable(cache, 64)) return false;
+    const u32 records = ld32(cache + 4 + 28), count = ld32(cache + 4 + 32);
+    if (!records || !count || count > 64 || !mem::readable(records, count * 492)) return false;
+    for (u32 i = 0; i < count; i++) {
+        const u32 rec = records + i * 492;
+        const s32 maxp = (s32)ld32(rec + 0), nump = (s32)ld32(rec + 4);
+        if (ld8(rec + 300) == 0 && (maxp <= 0 || nump < maxp)) {
+            fprintf(stderr, "[net] s2: joiner record %u/%u ready (max=%d cur=%d cal=%u) -> CROSS\n", i, count, maxp,
+                    nump, ld32(rec + 8));
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+// cellSysutilCheckCallback (hle_misc.cpp, every frame on the main guest thread, also in the SVML menus where
+// online_ticks_probe does not run): the only place S2 calls guest code. online_wad_probe runs inside the SVML loader and
+// only arms and redirects.
+void online_s2_tick(PPUContext& c) {
+    const bool host = g_s2_host_armed.load(std::memory_order_acquire);
+    const bool join = g_s2_join_armed.load(std::memory_order_acquire);
+    if (!host && !join) return;
+    if (g_ever_entered_lobby.load(std::memory_order_acquire)) {
+        g_s2_host_armed.store(false, std::memory_order_release);
+        g_s2_join_armed.store(false, std::memory_order_release);
+        return;
+    }
+    if (join) {
+        if (g_host_racing.load(std::memory_order_acquire) || !s2_join_record_ready()) return;
+        g_s2_join_armed.store(false, std::memory_order_release);
+        g_s2_join_submits.fetch_add(1, std::memory_order_acq_rel);
+        g_joinlist_next_us.store(time_usec(), std::memory_order_release);   // the joinlist CROSS, now
+        return;
+    }
+    if (time_usec() - g_s2_host_armed_us.load(std::memory_order_acquire) > 4'000'000ull) {
+        g_s2_host_armed.store(false, std::memory_order_release);
+        fprintf(stderr, "[net] s2: host never idle in 4 s, pad fallback\n");
+        std::lock_guard lk(g_auto_pad_mtx);
+        queue_host_create_macro();
+        return;
+    }
+    if (ld32(kUnityPtr) != kUnityLocal || ld32(kUnityLocal + 180) != 5) return;
+    const u32 app = ld32(kSvmlAppPtr);
+    const u32 nav = app ? ld32(app + 68) : 0;
+    if (!nav || !online_call(c, 0x005FFCB0, {nav})) return;   // IsPageLoaded
+    g_s2_host_armed.store(false, std::memory_order_release);
+    const bool ok = s2_host_create(c, nav);
+    std::lock_guard lk(g_auto_pad_mtx);
+    if (!ok) {
+        queue_host_create_macro();
+        return;
+    }
+    // Backup only if the command has not changed page in 0.6 s: CROSS opens JOIN GAME (the focused row) and
+    // online_wad_probe sends that page load to unityLocalNewGameInit. The presses die with Home.
+    g_s2_host_nav_pending.store(true, std::memory_order_release);
+    for (int i = 0; i < 6; i++) queue_page_step(i ? 0.35 : 0.6, 0.10, 0, 0x40, 6);
 }
 
 // F_START (the room's Ready countdown ended): every member gets it; the master presses START RACE once its MasterLobby
@@ -467,7 +694,11 @@ void online_auto_pad(u16& digital1, u16& digital2, u16 pressure[12]) {
         // Fast ~33 s burst (110 x 300 ms) for a host still booting, then gentle 2 s retries (up to ~3.5 min)
         // so a late joiner arriving mid-race enters automatically once the lobby reopens after the race.
         const bool host_racing = g_host_racing.load(std::memory_order_acquire);
-        if ((tries < 200 || host_racing) && next_us && now >= next_us && g_auto_pad.empty()) {
+        // S2 joins on its own while armed: its first 3 s keep the CROSS retries (pulled early by
+        // online_notify_host_activity) from racing it into a second JoinGamePopUp
+        const bool s2_owns = g_s2_join_armed.load(std::memory_order_acquire) &&
+                             now - g_s2_join_armed_us.load(std::memory_order_acquire) < 3'000'000ull;
+        if (!s2_owns && (tries < 200 || host_racing) && next_us && now >= next_us && g_auto_pad.empty()) {
             const u64 interval_us = tries < 110 && !host_racing ? 300000ull : 2000000ull;
             g_joinlist_tries.store(tries + 1, std::memory_order_release);
             g_joinlist_next_us.store(now + interval_us, std::memory_order_release);
@@ -619,7 +850,6 @@ void online_options_probe(PPUContext& c) {
     if (!opt || !mem::readable(opt, 788)) return;
     const int cur = (int)ld32(opt + 8);
     int want = g_pending_track_cal.load(std::memory_order_acquire);
-    int last = g_last_opt_cal.load(std::memory_order_relaxed);
 
     // Only treat a local circuit difference as a manual EDIT SETTINGS change within 2 s of visiting EditSettings
     // (otherwise transient GameStats state before LAN broadcast completes would bounce votes back to the old track).
@@ -631,7 +861,6 @@ void online_options_probe(PPUContext& c) {
             want = clamped;
             g_pending_track_cal.store(clamped, std::memory_order_release);
         } else {
-            g_last_opt_cal.store(cur, std::memory_order_relaxed);
             g_pending_track_cal.store(cur, std::memory_order_release);
             extern int net_send_vote(u8 cal_id);
             net_send_vote((u8)cur);
@@ -643,7 +872,6 @@ void online_options_probe(PPUContext& c) {
         if (cur > 0 && !is_served_chill_cal(cur)) {
             want = clamp_served_chill_cal(cur);
         } else {
-            if (cur > 0) g_last_opt_cal.store(cur, std::memory_order_relaxed);
             return;
         }
     }
@@ -653,7 +881,6 @@ void online_options_probe(PPUContext& c) {
     static u64 s_applied_us = 0;
     if (cur == want) {
         s_applied_want = 0;
-        g_last_opt_cal.store(cur, std::memory_order_relaxed);
         return;
     }
     const u64 now_us = time_usec();
@@ -671,7 +898,6 @@ void online_options_probe(PPUContext& c) {
         c = saved;
     }
     st8(opt + 784, 1);
-    g_last_opt_cal.store(want, std::memory_order_relaxed);
     fprintf(stderr, "[net] master circuit applied cal=%d (was %d)\n", want, cur);
 }
 

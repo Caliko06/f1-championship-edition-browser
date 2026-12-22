@@ -469,6 +469,8 @@ SYS(timer_disconnect_event_queue) {
 }
 }  // namespace
 MainSleep g_main_sleeps[256];
+bool frontend_turbo_fast();   // hle_frontend.cpp: the boot turbo's fast phase
+u32 frontend_turbo_div();
 std::atomic<u64> g_main_sleep_pos{0};
 namespace {
 SYS(timer_usleep) {
@@ -500,12 +502,19 @@ SYS(timer_usleep) {
             }
         }
     }
-    // libgcm's wait for the RSX reference (usleep(30) in a loop, 0x4EF074): blocks until the RSX moves it, instead of
-    // ~15000 polls per second (F1CE_SPIN_WAIT=1: the old way)
+    // libgcm's waits for the RSX reference (usleep(30) in a loop; EBOOT.BIN 0x4EF074 / 0x4EF338, ONLINE.BIN 0x4AA2F4 /
+    // 0x4AA5B8, no other usleep syscall sits at these addresses in either binary): block until the RSX moves it. A sleep
+    // this short is a busy spin (sleep_usec): the online host's main thread spun ~21 ms of every 33 ms race frame in
+    // ~20000 polls per second while the renderer it waited for needed the CPU (F1CE_SPIN_WAIT=1: the old way)
     static const bool old_spin = getenv("F1CE_SPIN_WAIT") != nullptr;
     const u64 us_start = time_usec();
-    if (!old_spin && c.pc == 0x4EF074 && ARG(0) <= 100) rsx_ref_wait();
+    const bool ref_site = c.pc == 0x4EF074 || c.pc == 0x4EF338 || c.pc == 0x4AA2F4 || c.pc == 0x4AA5B8;
+    if (!old_spin && ref_site && ARG(0) <= 100) rsx_ref_wait();
+    // boot turbo's fast phase (hle_frontend.cpp): the guest clock runs turbo_div times as fast, so do its timed sleeps
+    // (not the Audio_Thread's: it paces its mixing blocks with them)
+    else if (frontend_turbo_fast() && !(t_self && t_self->name == "Audio_Thread")) sleep_usec(ARG(0) / frontend_turbo_div());
     else sleep_usec(ARG(0));
+    if (ref_site && on_main_thread()) g_main_waits.add(2, time_usec() - us_start);
     {   // with F1CE_PROFILE: the main thread's sleeps, for the slow-frame lines of hle_gcm.cpp
         static const bool prof = getenv("F1CE_PROFILE") != nullptr;
         if (prof && t_self && t_self->name == "main") {
@@ -533,6 +542,7 @@ SYS(timer_usleep) {
             if (old_spin) sleep_usec(200);
             else rsx_ref_wait();
         }
+        if (on_main_thread()) g_main_waits.add(2, time_usec() - start);
         static u32 n = 0;
         if (n++ < 20) LOG_I("PPU throttled %llu us: RSX behind (refs %d)", (unsigned long long)(time_usec() - start), rsx_refs_behind());
     }

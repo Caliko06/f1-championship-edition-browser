@@ -11,6 +11,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <memory>
@@ -106,20 +107,21 @@ inline bool is_dynamic_ring_ea(u32 ea) {
 
 // ------------------------------------------------------------------ memory
 namespace mem {
-constexpr u32 MAIN_HEAP = 0x20000000;   // runtime-owned guest structures (HLE heap)
-constexpr u32 MAIN_HEAP_SIZE = 0x10000000;
-constexpr u32 USER_BASE = 0x30000000;   // sys_memory_allocate / mmapper
-constexpr u32 USER_SIZE = 0x10000000;
+constexpr u32 STACK_BASE = 0x12000000;  // PPU thread stacks: right above ELF data (peak measured use: 6.6 MiB)
+constexpr u32 STACK_SIZE = 0x01000000;  // 16 MiB
+constexpr u32 MAIN_HEAP = 0x13000000;   // runtime-owned guest structures (HLE heap, peak <4 MiB)
+constexpr u32 MAIN_HEAP_SIZE = 0x02000000;  // 32 MiB
+constexpr u32 USER_BASE = 0x15000000;   // sys_memory_allocate / mmapper (peak measured use: 186 MiB)
+constexpr u32 USER_SIZE = 0x0E000000;   // 224 MiB
 // wasm linear memory is this window (identity map, ppu_runtime.h gmem), host data/heap from HOST_BASE to HOST_END
 // (CMakeLists.txt -sGLOBAL_BASE / -sINITIAL_MEMORY). The PS3's own numbers (RSX local 0xC0000000, stacks 0xD0000000)
-// would need a 4 GiB buffer, which mobile browsers refuse; the game reads both bases at run time
-// (cellGcmGetConfiguration, sys_ppu_thread_create), so they live in the low 1.25 GiB instead (2026-12-05).
-constexpr u32 STACK_BASE = 0x12000000;  // PPU thread stacks: the unused gap between the ELF data and the HLE heap
-constexpr u32 STACK_SIZE = 0x0E000000;  // (measured use: 6.6 MiB at most over every qa-out log)
-constexpr u32 RSX_LOCAL = 0x40000000;   // RSX local memory (256 MB)
+// would need a 4 GiB buffer, which mobile browsers refuse; the game reads all four bases at run time
+// (cellGcmGetConfiguration, sys_ppu_thread_create, sys_memory_allocate, HLE), and zero generated PPU instructions
+// hardcode region top nibbles (the 0xF0000000 checks in generated code are car+0x68>>28 pits-state enum bits).
+constexpr u32 RSX_LOCAL = 0x23000000;   // RSX local memory (256 MiB)
 constexpr u32 RSX_LOCAL_SIZE = 0x10000000;
-constexpr u32 HOST_BASE = 0x50000000;   // wasm: -sGLOBAL_BASE
-constexpr u32 HOST_END = 0x70000000;    // wasm: -sINITIAL_MEMORY (1.75 GiB; iOS 16.4 refused a 2 GiB shared maximum)
+constexpr u32 HOST_BASE = 0x33000000;   // wasm: -sGLOBAL_BASE (816 MiB)
+constexpr u32 HOST_END = 0x4B000000;    // wasm: -sINITIAL_MEMORY (1200 MiB = 1.17 GiB; -592 MiB vs 1.75 GiB, below iOS 26 Jetsam)
 
 // whether [addr, addr+size) lies in the committed guest ranges (mem::init); for diagnostics that follow untrusted pointers
 inline bool readable(u32 addr, u32 size) {
@@ -177,6 +179,13 @@ extern thread_local PPUThread* t_self;
 struct MainSleep { u64 t; u32 lr, req, took; };
 extern MainSleep g_main_sleeps[256];
 extern std::atomic<u64> g_main_sleep_pos;
+// the main thread's wait time by kind (0 job lists, 1 SPURS event flags, 2 RSX reference), per frame on the pacing line
+struct MainWaits {
+    std::atomic<u64> us[3]{}, n[3]{}, woken{0}, timeouts{0};
+    void add(int k, u64 t) { us[k].fetch_add(t, std::memory_order_relaxed); n[k].fetch_add(1, std::memory_order_relaxed); }
+};
+extern MainWaits g_main_waits;
+bool on_main_thread();   // core.cpp
 PPUThread* thread_create(u32 entry_opd, u64 arg, s32 prio, u32 stack_size, bool joinable, const std::string& name,
                          u32* out_id);
 PPUThread* thread_find(u32 id);
@@ -262,6 +271,11 @@ u64 time_usec();          // monotonic microseconds since start
 // reads per draw). Its origin is not time_usec's: only differences of two prof_usec values mean anything.
 extern const u64 g_tsc_scale;   // microseconds per tick, 32.32 fixed point
 FORCE_INLINE u64 prof_usec() { return (u64)(((unsigned __int128)__rdtsc() * g_tsc_scale) >> 32); }
+// In wasm a clock read is a call into JavaScript, not an instruction: hot paths time only what a log will show.
+inline bool timing_stats() {
+    static const bool on = getenv("F1CE_PROF") != nullptr || getenv("F1CE_LOG_CONSOLE") != nullptr;
+    return on;
+}
 void sleep_usec(u64 us);
 void sleep_until_precise(u64 t);   // core.cpp: until time_usec() == t, without the ~2 ms overshoot of sleep_for
 void raise_thread_priority(bool highest = false);   // core.cpp: threads on the frame's critical path (F1CE_PRIO=0: off)

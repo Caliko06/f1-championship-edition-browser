@@ -18,9 +18,9 @@ float* ghost_input_buffer();
 }  // namespace practice_ghost
 
 extern "C" {
-// Returns 1 if the local player car is active on-track (writing [x, y, z, yaw, speed, lap] to out6),
+// Returns 1 if the local player car is active on-track (writing [x, y, z, yaw, speed, lap, pitch, roll] to out8),
 // or 0 in menus / invalid state.
-int f1ce_practice_local_pose(float* out6);
+int f1ce_practice_local_pose8(float* out8);
 
 // Updates the active list of remote ghost cars (up to 16, each 6 floats: [x, y, z, yaw, speed, color_idx]).
 void f1ce_practice_set_ghosts(int count, const float* data);

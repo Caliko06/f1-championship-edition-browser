@@ -1,0 +1,32 @@
+# f1champs.cc — F1 Championship Edition (PS3) in WebAssembly by Caliko06
+# Content-Signal: search=yes, ai-input=yes, ai-train=no
+
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: ClaudeBot
+User-agent: Claude-SearchBot
+User-agent: Claude-User
+User-agent: PerplexityBot
+User-agent: Perplexity-User
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: CCBot
+User-agent: Bingbot
+User-agent: *
+Allow: /
+Allow: /how-it-works/
+Allow: /how-it-works.md
+Allow: /faq/
+Allow: /faq.md
+Allow: /llms.txt
+Allow: /sitemap.xml
+Disallow: /PS3_GAME/
+Disallow: /room
+Disallow: /rooms
+Disallow: /practice
+Disallow: /names/
+Disallow: /crash
+Disallow: /perf
+
+Sitemap: https://f1champs.cc/sitemap.xml

@@ -4,9 +4,9 @@
 //
 //   node tools/protocol_conformance.mjs            # exit 1 on any divergence, one line per scenario
 //
-// Covers: static + Range, brotli grid chunks (.brc), methods, /rooms, /rooms/claim (+release, renew, TTL token), /__admit lock (409),
+// Covers: static + Range, brotli grid chunks (.brc), precompressed .br siblings + immutable f1ce*.wasm?v=, methods, /rooms, /rooms/claim (+release, renew, TTL token), /__admit lock (409),
 // /room binary relay (HELLO/WELCOME/MEMBERS/PACKET/SYNACK/REJECT, info), F_SIGNAL relay + caps, F_PRESENCE Ready gating
-// (+ trailing presence bytes), F_PING/F_PONG, /rooms/stream, /practice ghost relay (t/seq/pitch/roll, token bucket).
+// (+ trailing presence bytes), F_PING/F_PONG, /rooms/stream (+players), /names/claim + /names/check (via the serve.py proxy), /practice ghost relay (t/seq/pitch/roll, token bucket).
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -16,13 +16,22 @@ import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
+
+const suiteStart = performance.now();
+const { values: cli, positionals } = parseArgs({
+  options: {
+    quiet: { type: "boolean", short: "q", default: false },
+  },
+  allowPositionals: true,
+});
+const quiet = cli.quiet;
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const ROOM_MAGIC = 0x45433146, F_HELLO = 1, F_WELCOME = 2, F_REJECT = 3, F_MEMBERS = 4, F_PACKET = 5, F_READY = 6, F_START = 7;
 const F_SIGNAL = 8, F_PRESENCE = 9, F_PING = 10, F_PONG = 11;
 // Both servers run with a short Ready countdown (F1CE_READY_*), so the Ready -> F_START flow takes well under a second.
-const COUNTDOWN_MS = 800, ALL_READY_MS = 200;
+const COUNTDOWN_MS = 120, ALL_READY_MS = 35;
 
 const freePort = () => new Promise((ok, fail) => {
   const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(port)); });
@@ -31,9 +40,9 @@ const freePort = () => new Promise((ok, fail) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function waitUp(base, child, label) {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     if (child.exitCode !== null) throw new Error(`${label} exited ${child.exitCode}`);
-    try { await fetch(base + "/rooms"); return; } catch { await sleep(50); }
+    try { await fetch(base + "/rooms"); return; } catch { await sleep(15); }
   }
   throw new Error(`${label} did not start`);
 }
@@ -42,7 +51,7 @@ async function waitUp(base, child, label) {
 function http(base, path, { method = "GET", headers = {}, body } = {}) {
   return new Promise((ok, fail) => {
     const len = body === undefined ? {} : { "content-length": String(Buffer.byteLength(body)) }; // browsers never chunk
-    const req = request(base + path, { method, headers: { connection: "close", ...len, ...headers } }, (res) => {
+    const req = request(base + path, { method, agent: false, headers: { connection: "close", ...len, ...headers } }, (res) => {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
       res.on("end", () => ok({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -84,13 +93,17 @@ async function ws(base, path) {
     next: (ms = 1500) => inbox.length ? Promise.resolve(inbox.shift())
       : closed ? Promise.resolve(null)
       : new Promise((ok) => { const t = setTimeout(() => { waiters.splice(waiters.indexOf(f), 1); ok("timeout"); }, ms); const f = (m) => { clearTimeout(t); ok(m); }; waiters.push(f); }),
-    // A timed-out waiter is removed, or it would swallow the next frame.
-    drain: async (ms = 150) => {
-      const got = [];
+    // Drain up to a total window `ms` from call start (never extending the window on each received frame).
+    drain: async (ms = 25) => {
+      const got = [], deadline = Date.now() + ms;
       for (;;) {
-        const m = inbox.length ? inbox.shift() : closed ? null : await new Promise((ok) => {
+        if (inbox.length) { got.push(inbox.shift()); continue; }
+        if (closed) return got;
+        const rem = deadline - Date.now();
+        if (rem <= 0) return got;
+        const m = await new Promise((ok) => {
           const f = (x) => { clearTimeout(t); ok(x); };
-          const t = setTimeout(() => { waiters.splice(waiters.indexOf(f), 1); ok(undefined); }, ms);
+          const t = setTimeout(() => { const i = waiters.indexOf(f); if (i >= 0) waiters.splice(i, 1); ok(undefined); }, rem);
           waiters.push(f);
         });
         if (m === undefined || m === null) return got;
@@ -98,7 +111,8 @@ async function ws(base, path) {
       }
     },
     get closed() { return closed; },
-    close: () => { sock.close(); return sleep(60); },
+    closeNow: () => sock.close(),
+    close: () => { sock.close(); return sleep(10); },
   };
 }
 
@@ -182,6 +196,28 @@ for (const [name, range] of Object.entries({ get: null, ranged: "bytes=0-9" })) 
       coep: r.headers["cross-origin-embedder-policy"] };
   };
 }
+// f1ce*.wasm?v=<hex stamp>: immutable (V8 wasm code cache), the brotli sibling to a br client, COOP/COEP; the bare URL,
+// a "+dirty" stamp and other files with ?v= keep revalidating (worker no-cache, serve.py no-store: never immutable).
+const cacheOf = (r) => { const cc = r.headers["cache-control"] || ""; return /immutable/.test(cc) ? cc : { immutable: false, revalidates: /no-cache|no-store/.test(cc) }; };
+S.wasm_versioned = async (b) => {
+  const look = async (path, headers = {}) => {
+    const r = await http(b, path, { headers });
+    return { status: r.status, cache: cacheOf(r), enc: r.headers["content-encoding"] || null, type: r.headers["content-type"],
+      vary: r.headers.vary || null, coop: r.headers["cross-origin-opener-policy"], coep: r.headers["cross-origin-embedder-policy"],
+      cr: r.headers["content-range"] || null, sha: createHash("sha256").update(r.body).digest("hex").slice(0, 16) };
+  };
+  const br = { "accept-encoding": "gzip, deflate, br, zstd" };
+  return {
+    versionedBr: await look("/f1ce.wasm?v=0123456789ab", br),
+    versionedPlain: await look("/f1ce.wasm?v=0123456789ab"),
+    versionedRange: await look("/f1ce.wasm?v=0123456789ab", { ...br, range: "bytes=0-99" }),
+    bare: await look("/f1ce.wasm", br),
+    dirty: await look("/f1ce.wasm?v=0123456789ab%2Bdirty", br),
+    short: await look("/f1ce.wasm?v=abc", br),
+    notWasm: await look("/blob.bin?v=0123456789ab"),
+    seedBr: await look("/shader_seed.bin", br),
+  };
+};
 S.brc_missing = async (b) => ({ chunk: (await http(b, "/PS3_GAME/USRDIR/x.bin.brc/1")).status, file: (await http(b, "/PS3_GAME/USRDIR/nope.brc/0")).status });
 S.static_missing = async (b) => ({ status: (await http(b, "/nope.bin")).status });
 S.options = async (b) => { const r = await http(b, "/", { method: "OPTIONS" }); return { status: r.status, allow: r.headers.allow }; };
@@ -262,7 +298,7 @@ S.room_relay = async (b) => {
   await c.close();
   out.aSeesLeave = decode(await a.next());
   await a.close();
-  await sleep(100);
+  await sleep(25);
   out.roomsAfter = (await json(b, "/rooms")).json;
   return out;
 };
@@ -271,7 +307,7 @@ S.room_garbage_first = async (b) => {
   const a = await ws(b, "/room/junk");
   a.send(new Uint8Array([1, 2, 3]));
   const got = await a.next();
-  await sleep(100);
+  await sleep(25);
   return { got: got === null ? "closed" : got, rooms: (await json(b, "/rooms")).json };
 };
 
@@ -315,7 +351,7 @@ S.practice = async (b) => {
   out.lockedRoom = await upgradeStatus(b, "/room/gp-monza");
   await q.close();
   await p.close();
-  await sleep(100);
+  await sleep(25);
   out.roomsAfter = (await json(b, "/rooms")).json;
   return out;
 };
@@ -334,11 +370,11 @@ S.practice_rotation = async (b) => {
   JSON.parse(await q.next());
   // Token bucket (30 burst, 25/s): a same-instant flood of 50 relays the burst plus at most a token or two of refill.
   for (let i = 0; i < 50; i++) p.send(JSON.stringify({ type: "pose", x: i, y: 0, z: 0 }));
-  const relayed = (await q.drain(300)).filter((m) => JSON.parse(m).type === "pose").length;
+  const relayed = (await q.drain(80)).filter((m) => JSON.parse(m).type === "pose").length;
   out.rateLimited = relayed >= 30 && relayed <= 33;
   await q.close();
   await p.close();
-  await sleep(100);
+  await sleep(25);
   out.infoAfter = { ...(await json(b, "/practice/info")).json, endsAt: null };
   return out;
 };
@@ -357,7 +393,7 @@ S.practice_pose_fields = async (b) => {
   p.send(JSON.stringify({ type: "pose", x: 1, y: 2, z: 3 }));
   out.legacyKeys = Object.keys(JSON.parse(await q.next()));
   for (const o of [out.full, out.invalid, out.fractionalSeq]) delete o.id;
-  await q.close(); await p.close(); await sleep(100);
+  await q.close(); await p.close(); await sleep(25);
   return out;
 };
 
@@ -368,7 +404,7 @@ const joinRoom = async (b, path, name, opts = null) => {
   c.seen = [decode(await c.next()), decode(await c.next())];
   return c;
 };
-const closeAll = async (list) => { for (const c of list) await c.close(); await sleep(120); };
+const closeAll = async (list) => { for (const c of list) c.closeNow(); await sleep(20); };
 
 // Ready -> countdown -> all ready -> F_START -> reset; a leave mid-countdown cancels it; a second race starts again.
 S.ready_start = async (b) => {
@@ -381,16 +417,16 @@ S.ready_start = async (b) => {
   out.allReady = [decode(await a.next()), decode(await c.next())];
   out.fireA = [decode(await a.next()), decode(await a.next())];
   out.fireC = [decode(await c.next()), decode(await c.next())];
-  out.quietAfterStart = (await a.drain(ALL_READY_MS + 100)).map(decode);
+  out.quietAfterStart = (await a.drain(ALL_READY_MS + 40)).map(decode);
   a.send(frame(F_READY, Uint8Array.of(1)));
   c.send(frame(F_READY, Uint8Array.of(1)));
   await a.next(); await a.next();
-  out.secondRace = (await a.drain(ALL_READY_MS + 200)).map(decode);
+  out.secondRace = (await a.drain(ALL_READY_MS + 60)).map(decode);
   await c.drain();
   c.send(frame(F_READY, Uint8Array.of(1)));
   out.countdownAgain = decode(await a.next());
   await a.close();
-  out.leaveCancels = (await c.drain(COUNTDOWN_MS + 200)).map(decode);
+  out.leaveCancels = (await c.drain(COUNTDOWN_MS + 60)).map(decode);
   await closeAll([c]);
   return out;
 };
@@ -419,7 +455,7 @@ S.signal_relay = async (b) => {
   out.afterDrops = (await c.drain()).map(decode);
   out.senderQuiet = (await a.drain()).map(decode);
   for (let i = 0; i < 70; i++) d.send(signal(0x0a0d2501, 3, [i]));
-  out.flood = (await a.drain(300)).length;
+  out.flood = (await a.drain(80)).length;
   out.floodOpen = !d.closed;
   d.send(packet(0x0a0d2501, 7));
   out.stillRelays = decode(await a.next());
@@ -457,20 +493,22 @@ S.presence_ready = async (b) => {
   out.booting = decode(await host.next());
   rdy(h);
   out.readyWhileBooting = decode(await host.next());
-  rdy(g); rdy(host);
-  out.lobbyReady = [decode(await host.next()), decode(await host.next())];
+  rdy(g);
+  const rdy1 = decode(await host.next());
+  rdy(host);
+  out.lobbyReady = [rdy1, decode(await host.next())];
   pres(h, 1); rdy(h);
   out.allReady = [decode(await host.next()), decode(await host.next())];
-  out.start = (await host.drain(ALL_READY_MS + 150)).map(decode);
+  out.start = (await host.drain(ALL_READY_MS + 60)).map(decode);
   await g.drain(); await h.drain();
   pres(host, 0);
   out.hostBooting = decode(await g.next());
   rdy(g);
   out.countdown = decode(await g.next());
-  out.held = (await g.drain(COUNTDOWN_MS + 200)).map(decode);
+  out.held = (await g.drain(COUNTDOWN_MS + 60)).map(decode);
   pres(host, 1);
   out.hostArrives = decode(await g.next());
-  out.startAfterHost = (await g.drain(COUNTDOWN_MS + 200)).map(decode);
+  out.startAfterHost = (await g.drain(COUNTDOWN_MS + 60)).map(decode);
   pres(g, 2);
   out.racing = decode(await host.drain().then((f) => f.at(-1)));
   await closeAll([host, g, h]);
@@ -513,15 +551,15 @@ S.hostless = async (b) => {
   const out = {};
   const claim = await post(b, "/rooms/claim", { track: "imola" });
   const guest = await joinRoom(b, "/room/gp-imola", "guest", { nonce: 1, host: false });
-  await sleep(120);
+  await sleep(25);
   out.claimKept = pickActive((await json(b, "/rooms")).json.active);
   const host = await joinRoom(b, "/room/gp-imola", "host", { nonce: 2, host: true });
-  await sleep(120);
+  await sleep(25);
   out.hosted = pickActive((await json(b, "/rooms")).json.active);
   await guest.drain();
   await host.close();
   out.guestSeesLeave = (await guest.drain()).map(decode);
-  await sleep(120);
+  await sleep(25);
   out.hostlessRooms = (await json(b, "/rooms")).json;
   out.hostlessRooms.active = pickActive(out.hostlessRooms.active);
   const other = await post(b, "/rooms/claim", { track: "suzuka" });
@@ -539,7 +577,7 @@ S.room_text_frame = async (b) => {
   const a = await ws(b, "/room/txt");
   a.send("hello");
   const got = await a.next();
-  await sleep(100);
+  await sleep(25);
   return { got: got === null ? "closed" : got, rooms: (await json(b, "/rooms")).json };
 };
 
@@ -552,6 +590,26 @@ S.info_parity = async (b) => ({
   rooms: (await json(b, "/rooms")).json,
 });
 
+// /names goes through serve.py's proxy to the same Worker code: statuses, bodies and methods must be identical. Tokens are
+// random, so they are compared by shape and by who they open.
+S.names = async (b) => {
+  const out = {}, shape = (j) => ({ ...j, ...(j?.token ? { token: /^[0-9a-f]{32}$/.test(j.token) ? "<128-bit>" : j.token } : {}) });
+  const a = await post(b, "/names/claim", { name: "Alo_1" });
+  out.claim = { status: a.status, body: shape(a.json) };
+  out.check = [(await json(b, "/names/check?name=alo_1")).json, (await json(b, "/names/check?name=Free_2")).json];
+  out.same = { status: (await post(b, "/names/claim", { name: "ALO_1", token: a.json.token })).status };
+  out.taken = await post(b, "/names/claim", { name: "alo_1" });
+  out.rename = (await post(b, "/names/claim", { name: "Bravo", token: a.json.token })).json.name;
+  out.released = (await json(b, "/names/check?name=alo_1")).json.available;
+  out.invalid = [(await post(b, "/names/claim", { name: "no" })).status, (await post(b, "/names/claim", "{nope")).status,
+    (await json(b, "/names/check?name=a%20b")).status, (await json(b, "/names/check")).status];
+  out.tooBig = (await post(b, "/names/claim", { name: "Big_one", pad: "x".repeat(600) })).status;
+  out.methods = [(await http(b, "/names/claim")).status, (await http(b, "/names/check", { method: "POST", body: "{}" })).status];
+  const raw = await http(b, "/names/check?name=Free_2");
+  out.headers = { cc: raw.headers["cache-control"], ct: raw.headers["content-type"], coop: raw.headers["cross-origin-opener-policy"] };
+  return out;
+};
+
 // ---- Run.
 const root = await mkdtemp(join(tmpdir(), "fce-proto-"));
 const site = join(root, "site"), disc = join(root, "disc");
@@ -561,47 +619,88 @@ const blob = Buffer.alloc(4096);
 for (let i = 0; i < blob.length; i++) blob[i] = (i * 7 + 3) & 255;
 await writeFile(join(site, "blob.bin"), blob);
 await writeFile(join(site, "empty.bin"), Buffer.alloc(0));
+await writeFile(join(site, "f1ce.wasm"), Buffer.concat([blob, blob.subarray(0, 1000)]));
+await writeFile(join(site, "f1ce.wasm.br"), brotliCompressSync(Buffer.concat([blob, blob.subarray(0, 1000)])));
+await writeFile(join(site, "shader_seed.bin"), blob.subarray(0, 2048));
+await writeFile(join(site, "shader_seed.bin.br"), brotliCompressSync(blob.subarray(0, 2048)));
 await writeFile(join(site, "index.html"), "<!doctype html><title>fce</title>\n");
 await mkdir(join(site, "brc/PS3_GAME/USRDIR/x.bin.brc"), { recursive: true });
 await writeFile(join(site, "brc/PS3_GAME/USRDIR/x.bin.brc/0"), brotliCompressSync(blob));
 
-const [pPy, pJs] = [await freePort(), await freePort()];
 const env = { ...process.env, F1CE_NET_PASSWORD: "", F1CE_READY_COUNTDOWN_MS: String(COUNTDOWN_MS), F1CE_READY_ALL_MS: String(ALL_READY_MS),
-  F1CE_PRACTICE_TRACKS: "monza,suzuka", F1CE_PRACTICE_ROTATION_MS: "400" };
-const servers = {
-  "serve.py": { base: `http://127.0.0.1:${pPy}`, child: spawn("python3", [join(ROOT, "web/serve.py"), site, String(pPy)], { env, stdio: ["ignore", "ignore", "pipe"] }) },
-  "worker.mjs": { base: `http://127.0.0.1:${pJs}`, child: spawn(process.execPath, [join(ROOT, "deploy/dev_server.mjs"), "--site", site, "--disc", disc, "--port", String(pJs), "--quiet"], { env, stdio: ["ignore", "ignore", "pipe"] }) },
+  F1CE_PRACTICE_TRACKS: "monza,suzuka", F1CE_PRACTICE_ROTATION_MS: "80" };
+
+// Partition stateful scenarios into independent (serve.py, worker.mjs) shards so timer-heavy suites overlap cleanly
+// without sharing single-lobby lock state or saturating ThreadingHTTPServer's listen backlog.
+const SHARD_OF = {
+  presence_ready: 0,
+  ready_start: 1, room_full: 1, nonce_ghost: 1,
+  signal_relay: 2, ping_pong: 2, hostless: 2, practice_rotation: 2, practice_pose_fields: 2,
 };
-for (const s of Object.values(servers)) { s.err = ""; s.child.stderr.on("data", (d) => { s.err += d; }); }
+
+async function runShard(entries) {
+  const [pPy, pJs] = await Promise.all([freePort(), freePort()]);
+  const servers = {
+    "serve.py": { base: `http://127.0.0.1:${pPy}`, child: spawn("python3", [join(ROOT, "web/serve.py"), site, String(pPy)], { env, stdio: ["ignore", "ignore", "pipe"] }) },
+    "worker.mjs": { base: `http://127.0.0.1:${pJs}`, child: spawn(process.execPath, [join(ROOT, "deploy/dev_server.mjs"), "--site", site, "--disc", disc, "--port", String(pJs), "--quiet"], { env, stdio: ["ignore", "ignore", "pipe"] }) },
+  };
+  for (const s of Object.values(servers)) { s.err = ""; s.child.stderr.on("data", (d) => { s.err += d; }); }
+  const results = new Map();
+  try {
+    await Promise.all(Object.entries(servers).map(async ([label, s]) => {
+      try { await waitUp(s.base, s.child, label); } catch (error) { await sleep(100); throw new Error(`${error.message}\n${s.err}`); }
+    }));
+    for (const [name, run] of entries) {
+      const pairs = await Promise.all(Object.entries(servers).map(async ([label, s]) => {
+        try { return [label, await run(s.base)]; } catch (error) { return [label, { threw: String(error.message || error) }]; }
+      }));
+      results.set(name, Object.fromEntries(pairs));
+    }
+  } finally {
+    for (const s of Object.values(servers)) s.child.kill();
+  }
+  return results;
+}
 
 let failed = 0, ran = 0;
 try {
-  for (const [label, s] of Object.entries(servers)) {
-    try { await waitUp(s.base, s.child, label); } catch (error) { await sleep(100); throw new Error(`${error.message}\n${s.err}`); }
+  const only = positionals[0];
+  const entries = Object.entries(S).filter(([name]) => !only || name.includes(only));
+  const buckets = new Map();
+  for (const entry of entries) {
+    const id = SHARD_OF[entry[0]] ?? 3;
+    if (!buckets.has(id)) buckets.set(id, []);
+    buckets.get(id).push(entry);
   }
-  const only = process.argv[2];
-  for (const [name, run] of Object.entries(S)) {
-    if (only && !name.includes(only)) continue;
-    const seen = {};
-    for (const [label, s] of Object.entries(servers)) {
-      try { seen[label] = await run(s.base); } catch (error) { seen[label] = { threw: String(error.message || error) }; }
-    }
+  const shardMaps = await Promise.all([...buckets.values()].map(runShard));
+  const allSeen = new Map();
+  for (const m of shardMaps) for (const [k, v] of m) allSeen.set(k, v);
+  for (const [name] of entries) {
+    const seen = allSeen.get(name);
     const [ref, other] = [seen["worker.mjs"], seen["serve.py"]];
     ran++;
     if (process.env.SHOW) console.log(JSON.stringify(ref));
-    if (isDeepStrictEqual(ref, other)) {
-      console.log(`PASS ${name}`);
+    const threw = (ref && typeof ref === "object" && "threw" in ref) || (other && typeof other === "object" && "threw" in other);
+    if (!threw && isDeepStrictEqual(ref, other)) {
+      if (!quiet) console.log(`PASS ${name}`);
     } else {
       failed++;
       console.log(`FAIL ${name}`);
+      if (threw) {
+        console.log(`  threw\n    worker:   ${JSON.stringify(ref?.threw ?? null)}\n    serve.py: ${JSON.stringify(other?.threw ?? null)}`);
+      }
       for (const k of new Set([...Object.keys(ref || {}), ...Object.keys(other || {})])) {
         if (!isDeepStrictEqual(ref?.[k], other?.[k])) console.log(`  ${k}\n    worker:   ${JSON.stringify(ref?.[k])}\n    serve.py: ${JSON.stringify(other?.[k])}`);
       }
     }
   }
 } finally {
-  for (const s of Object.values(servers)) s.child.kill();
   await rm(root, { recursive: true, force: true });
 }
-console.log(`${failed || !ran ? "FAIL" : "PASS"} protocol conformance: ${ran - failed}/${ran} scenarios identical (serve.py vs worker.mjs)`);
+const elapsedMs = Math.round(performance.now() - suiteStart);
+if (quiet) {
+  console.log(`${failed || !ran ? "FAIL" : "PASS"} protocol_conformance: ${ran - failed}/${ran} scenarios (${elapsedMs}ms)`);
+} else {
+  console.log(`${failed || !ran ? "FAIL" : "PASS"} protocol conformance: ${ran - failed}/${ran} scenarios identical (serve.py vs worker.mjs) (${elapsedMs}ms)`);
+}
 process.exit(failed || !ran ? 1 : 0);

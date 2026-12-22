@@ -106,8 +106,12 @@ struct Op0 {
             }
             lsa(ctx); eal(line); cmd(0xB4);
             if (atomic() & 1) continue;
-            if (!wp) wr(s, ctx + 1168, ~0u);
-            else if (end) geom::note_ring_range(wp, end);
+            if (!wp) {
+                wr(s, ctx + 1168, ~0u);
+                static std::atomic<u32> full{0};
+                if (const u32 n = ++full; n <= 4 || n % 1000 == 0)
+                    LOG_W("geom ring full: %u jobs' draws dropped so far (%u bytes, end %08x)", n, sz, end);
+            } else if (end) geom::note_ring_range(wp, end);
             return wp;
         }
     }

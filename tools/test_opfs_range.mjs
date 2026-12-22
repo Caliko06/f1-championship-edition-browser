@@ -25,7 +25,7 @@ const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k =
 const crc32 = (b) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8); return ((c ^ 0xffffffff) >>> 0).toString(16).padStart(8, "0"); };
 const want = crc32(disc);
 
-fs.writeFileSync(path.join(dir, "main.cpp"), `
+const mainCpp = `
 #include "data_range.h"
 #include <cstdio>
 #include <emscripten.h>
@@ -47,20 +47,77 @@ int main() {
   printf("RESULT crc=%08x ms=%.2f\\n", c ^ 0xffffffffu, ms);
   return 0;
 }
-`);
-execFileSync("em++", ["-std=c++20", "-O2", "-pthread", "-I" + path.join(repo, "src/wasm"), path.join(dir, "main.cpp"),
-  path.join(repo, "src/wasm/data_range.cpp"), "-sPROXY_TO_PTHREAD", "-sINITIAL_MEMORY=2560MB", "-sGLOBAL_BASE=2147483648",   // statics + stacks above 2^31, like the game's 4 GiB heap
-  "-sPTHREAD_POOL_SIZE=4",
-  "-sEXIT_RUNTIME=1", "-o", path.join(dir, "index.html")], { stdio: "inherit" });
+`;
+const srcCpp = path.join(repo, "src/wasm/data_range.cpp");
+const srcH = path.join(repo, "src/wasm/data_range.h");
+const compileFlags = [
+  "-std=c++20", "-O2", "-pthread",
+  "-sPROXY_TO_PTHREAD", "-sINITIAL_MEMORY=2560MB", "-sGLOBAL_BASE=2147483648",   // statics + stacks above 2^31, like the game's 4 GiB heap
+  "-sPTHREAD_POOL_SIZE=4", "-sEXIT_RUNTIME=1",
+];
+const buildKey = crypto.createHash("sha256")
+  .update(fs.readFileSync(srcCpp))
+  .update("\0")
+  .update(fs.readFileSync(srcH))
+  .update("\0")
+  .update(mainCpp)
+  .update("\0")
+  .update(compileFlags.join("\0"))
+  .digest("hex")
+  .slice(0, 16);
+const cacheRoot = path.join(repo, process.env.BUILD_DIR || "build-wasm-web", "opfs-test");
+const cacheDir = path.join(cacheRoot, buildKey);
+const cacheReady = fs.existsSync(path.join(cacheDir, ".ok"))
+  && fs.existsSync(path.join(cacheDir, "index.html"))
+  && fs.existsSync(path.join(cacheDir, "index.js"))
+  && fs.existsSync(path.join(cacheDir, "index.wasm"));
+
+if (!cacheReady) {
+  fs.mkdirSync(cacheRoot, { recursive: true });
+  const stageDir = fs.mkdtempSync(path.join(cacheRoot, ".build-"));
+  try {
+    const tmpMain = path.join(stageDir, "main.cpp");
+    fs.writeFileSync(tmpMain, mainCpp);
+    execFileSync("em++", [
+      ...compileFlags,
+      "-I" + path.join(repo, "src/wasm"),
+      tmpMain,
+      srcCpp,
+      "-o", path.join(stageDir, "index.html"),
+    ], { stdio: "inherit" });
+    fs.writeFileSync(path.join(stageDir, ".ok"), buildKey + "\n");
+    try {
+      fs.renameSync(stageDir, cacheDir);
+    } catch (renameErr) {
+      if (!fs.existsSync(path.join(cacheDir, ".ok"))) {
+        fs.rmSync(cacheDir, { recursive: true, force: true });
+        fs.renameSync(stageDir, cacheDir);
+      } else {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+        console.warn(`[opfs-test] cache populated concurrently (${renameErr.code || renameErr.message})`);
+      }
+    }
+  } catch (err) {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+    throw err;
+  }
+}
 
 let ranged = 0;
 const server = http.createServer((req, res) => {
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
-  const file = path.join(dir, decodeURIComponent(new URL(req.url, "http://x").pathname).replace(/^\/$/, "/index.html"));
-  if (!file.startsWith(dir) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
-  const type = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" }[path.extname(file)] || "application/octet-stream";
-  const data = fs.readFileSync(file);
+  const reqPath = decodeURIComponent(new URL(req.url, "http://x").pathname).replace(/^\/$/, "/index.html");
+  let data, type;
+  if (reqPath === "/disc.bin") {
+    data = disc;
+    type = "application/octet-stream";
+  } else {
+    const file = path.resolve(cacheDir, reqPath.replace(/^\/+/, ""));
+    if (!file.startsWith(cacheDir + path.sep) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
+    type = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" }[path.extname(file)] || "application/octet-stream";
+    data = fs.readFileSync(file);
+  }
   const m = /bytes=(\d+)-(\d+)/.exec(req.headers.range || "");
   if (m) {
     ++ranged;
@@ -86,15 +143,15 @@ try {
   page.on("console", (m) => logs.push(m.text()));
   page.on("pageerror", (e) => logs.push("pageerror " + e.message));
 
-  async function run(name, url, { noWaitAsync = false } = {}) {
+  async function run(name, url, { noWaitAsync = false, flushMs = 0 } = {}) {
     ranged = 0; logs.length = 0;
     const hook = noWaitAsync ? await page.evaluateOnNewDocument(() => { delete Atomics.waitAsync; }) : null;
     await page.goto(url);
     const deadline = Date.now() + 60000;
     let line;
-    while (!(line = logs.find((l) => l.startsWith("RESULT"))) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    while (!(line = logs.find((l) => l.startsWith("RESULT"))) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
     if (hook) await page.removeScriptToEvaluateOnNewDocument(hook.identifier);
-    await new Promise((r) => setTimeout(r, 500));   // let the IO worker finish its OPFS writes
+    if (flushMs) await new Promise((r) => setTimeout(r, flushMs));   // let the IO worker finish its OPFS writes
     const m = /crc=(\w+) ms=([\d.]+)/.exec(line || "");
     const r = { name, crc: m?.[1], ms: m ? +m[2] : null, http206: ranged, crcOk: m?.[1] === want,
                 warnings: logs.filter((l) => /FCE (opfs|disc)/.test(l)).slice(0, 3) };
@@ -102,7 +159,7 @@ try {
     return r;
   }
 
-  cold = await run("cold", base);
+  cold = await run("cold", base, { flushMs: 250 });
   const opfsUsage = () => page.evaluate(async () => {
     const d = await (await navigator.storage.getDirectory()).getDirectoryHandle("fce-disc-v1");
     let files = 0, bytes = 0; for await (const h of d.values()) { ++files; bytes += (await h.getFile()).size; } return { files, bytes };
@@ -110,7 +167,7 @@ try {
   const opfsFiles = (await opfsUsage()).files;
   console.log(JSON.stringify({ opfsFiles }));
   warm = await run("warm", base);
-  const capped = await run("budget", base + "?F1CE_OPFS_MB=6");
+  const capped = await run("budget", base + "?F1CE_OPFS_MB=6", { flushMs: 250 });
   const cappedUsage = await opfsUsage();
   console.log(JSON.stringify({ cappedUsage }));
   const noOpfs = await run("no-opfs", base + "?F1CE_OPFS=0");

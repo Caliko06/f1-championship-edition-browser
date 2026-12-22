@@ -26,7 +26,7 @@ import { execFileSync } from "node:child_process";
 import { open, watch, sleep, steps as expand, shotName, qaState, now as clock, qaConsole, driver, watchdogTail, menusOf } from "./_browser.mjs";
 
 // A fresh browser gets seeded saves. The picker opens on the first ready profile under LoadProfile.
-const BOOT = "wait:12,Enter,@LoadProfile,pick:LoadProfile,@SinglePlayer";
+const BOOT = "@DoStartScreen,Enter,@LoadProfile,pick:LoadProfile,@SinglePlayer";
 // Menu names are the game's own outcome names (main: SinglePlayer|MultiPlayer|Options|Profile|Extras; single player:
 // InstantRace|TestDrive|RaceWeekend|WorldChampionship|Career). Races hand the car to the game's AI so the measured
 // scene is a real race in traffic, not a car parked in the grass.
@@ -56,7 +56,7 @@ const SCENARIOS = {
   options: { q: "", steps: `${BOOT},pick:Options,wait:5` },
   // the picture gate (tools/e2e_prod_gate.mjs gatePicture): Melbourne grid in sun (the default weather is variable: the
   // forecast picks it), no throttle so the camera stays on the pad
-  lighting: { q: "F1CE_QR_TRACK=melbourne&F1CE_QR_WEATHER=sunny", steps: `${SP},pick:InstantRace,drive,wait:6,light` },
+  lighting: { q: "F1CE_QR_TRACK=melbourne&F1CE_QR_WEATHER=sunny", steps: `${SP},pick:InstantRace,drive,wait:2,light` },
 };
 
 const [base, which, outDir = "qa-out"] = process.argv.slice(2);
@@ -67,9 +67,10 @@ const extraQuery = new URLSearchParams(process.env.QUERY);
 const requireQuietAir = extraQuery.get("QA_QUIET_AIR") === "1";
 extraQuery.delete("QA_QUIET_AIR");
 // phone proxy, carried in QUERY= like QA_QUIET_AIR (qa.sh forwards only QUERY): QA_CPU=<n> CDP CPU throttle n x;
-// QA_VIEW=<w>x<h>x<dpr> mobile viewport + touch. Both are removed before the game sees the query.
-const qaCpu = +(extraQuery.get("QA_CPU") || 1), qaView = extraQuery.get("QA_VIEW");
-extraQuery.delete("QA_CPU"); extraQuery.delete("QA_VIEW");
+// QA_VIEW=<w>x<h>x<dpr> mobile viewport + touch; QA_DPR=<n> desktop 1280x720 at n x and no page chrome over the canvas
+// (1.5 = clean 1920x1080 pictures for src/wasm/public). All are removed before the game sees the query.
+const qaCpu = +(extraQuery.get("QA_CPU") || 1), qaView = extraQuery.get("QA_VIEW"), qaDpr = +(extraQuery.get("QA_DPR") || 0);
+extraQuery.delete("QA_CPU"); extraQuery.delete("QA_VIEW"); extraQuery.delete("QA_DPR");
 const query = ["F1CE_SKIP_INTRO=1", "F1CE_LANGUAGE=english", "F1CE_LUA_LOG=1", sc.q, extraQuery.toString()].filter(Boolean).join("&");
 const STUCK_S = +(process.env.STUCK_S || 45), STEP_S = +(process.env.STEP_S || 120), FINISH_S = +(process.env.FINISH_S || 600);
 fs.mkdirSync(outDir, { recursive: true });
@@ -94,6 +95,9 @@ if (process.env.THROTTLE) {   // THROTTLE=<bytes/s>,<rtt ms>: CDP network emulat
   await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: rtt || 0, downloadThroughput: bps, uploadThroughput: bps });
 }
 if (qaView) { const [w, h, d] = qaView.split("x").map(Number); await page.setViewport({ width: w, height: h, deviceScaleFactor: d || 1, isMobile: true, hasTouch: true }); }
+else if (qaDpr) await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: qaDpr });
+if (qaDpr) await page.evaluateOnNewDocument(() => addEventListener("DOMContentLoaded", () =>
+  document.head.append(Object.assign(document.createElement("style"), { textContent: "#ov-btn,#io-pill,#mp-toasts{display:none!important}" }))));
 let workerProbe = null;
 if (qaCpu > 1) {
   const cdp = await page.createCDPSession(); await cdp.send("Emulation.setCPUThrottlingRate", { rate: qaCpu });
@@ -121,9 +125,11 @@ const reboot = async () => {   // reload the page and walk the title / profile s
   // about:blank first: the old wasm instance (threads, 4 GB window) must be gone before the next one starts; a plain reload left
   // the mini under memory pressure and the Quick Race menu never came (crawl runs 5-7)
   await page.goto("about:blank").catch((e) => st.log.push(`${now()} [goto] about:blank: ${e.message}`)); await sleep(3000);
+  st.startScreen = false;
   await page.goto(`${base}?${query}`, { waitUntil: "load", timeout: 60000 }).catch((e) => fail("load", { line: e.message }));
   const from = st.screens.length; st.drive = 0; st.lastPicChange = Date.now();
-  await sleep(12000); await press("Enter");
+  for (const end = Date.now() + 12000; !st.startScreen && !cur(from)?.items.includes("LoadProfile") && !st.failure && Date.now() < end;) await sleep(100);
+  await sleep(200); await press("Enter");
   for (let loaded = false, end = Date.now() + STEP_S * 1000; !st.failure;) {
     const m = cur(from), it = m ? m.items : [];
     if (it.includes("SinglePlayer")) return true;
@@ -215,12 +221,13 @@ const runSessions = async (which) => {
 //   Melbourne good 77.9 88.0 167.1 / 164.1 = 0.677   9488e44 shadow maps empty 38.3 43.0 120.8 / 164.1 = 0.411
 //   Canada    good 107.8 107.3 172.1 / 188.7 = 0.684                           57.5 53.8 125.7 / 188.7 = 0.419
 const LIGHT_REG = { sky: [0.40, 0.02, 0.55, 0.10], asphalt_L: [0.25, 0.56, 0.31, 0.62], asphalt_R: [0.70, 0.56, 0.78, 0.62], car: [0.44, 0.62, 0.56, 0.72] };
-const LIGHT_BAND = [0.55, 0.85], SKY_BAND = [100, 240];   // sky outside its band: not the grid picture (black, menu, loading)
+// LIGHT_BAND: measured good 0.677 (Melbourne) - 0.684 (Canada), e2e 1080p 0.673; broken shadow maps 0.41. Env LIGHT_BAND=lo,hi.
+const LIGHT_BAND = (process.env.LIGHT_BAND || "0.62,0.75").split(",").map(Number), SKY_BAND = [100, 240];   // sky outside its band: not the grid picture (black, menu, loading)
 let light = null;
 const measureLight = async () => {
   const runs = [];
   for (let i = 0; i < 5 && !st.failure; i++) {
-    if (i) await sleep(400);
+    if (i) await sleep(200);
     runs.push(await page.evaluate((R) => {
       const c = document.getElementById("screen"), W = c.width, H = c.height;
       const g = Object.assign(document.createElement("canvas"), { width: W, height: H }).getContext("2d", { willReadFrequently: true });
@@ -251,16 +258,47 @@ const measureLight = async () => {
 await page.evaluateOnNewDocument(() => {
   WebAssembly.Memory = new Proxy(WebAssembly.Memory, { construct(t, a) { const m = Reflect.construct(t, a); globalThis.__fceMem = m; return m; } });
 }).catch((e) => st.log.push(`${now()} [mem] ${e.message}`));
+// QA_INJECT=<file.js>: a diagnostic script run in the page before the game (e.g. a WebGL call recorder)
+if (process.env.QA_INJECT) await page.evaluateOnNewDocument(fs.readFileSync(process.env.QA_INJECT, "utf8"));
+if (process.env.QA_WORKER_INJECT) { const src = fs.readFileSync(process.env.QA_WORKER_INJECT, "utf8"); page.on("workercreated", (w) => w.evaluate(src).catch((e) => st.log.push(`${now()} [worker-inject] ${e.message}`))); }
+// QA_PACE=1: frame cadence as the player sees it: display refreshes between two frames handed to the canvas during race
+// steps (one bucket = smooth: 1 at 60 fps, 2 at 30), plus the cost of picture readbacks on the page thread
+if (process.env.QA_PACE) await page.evaluateOnNewDocument(() => {
+  const P = globalThis.__pace = { on: false, r: 0, last: null, hist: {}, probes: [] };
+  const tr = ImageBitmapRenderingContext.prototype.transferFromImageBitmap;
+  ImageBitmapRenderingContext.prototype.transferFromImageBitmap = function (bmp) {
+    if (P.on) { if (P.last !== null) P.hist[P.r - P.last] = (P.hist[P.r - P.last] || 0) + 1; P.last = P.r; }
+    return tr.call(this, bmp);
+  };
+  for (const C of [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D]) {
+    const gd = C.prototype.getImageData;
+    C.prototype.getImageData = function (...a) {
+      const t = performance.now(), r = gd.apply(this, a);
+      if (P.on) P.probes.push(performance.now() - t);
+      return r;
+    };
+  }
+  const tick = () => { P.r++; requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+});
 await page.goto(`${base}?${query}`, { waitUntil: "load", timeout: 60000 }).catch((e) => fail("load", { line: e.message }));
 st.lastPicChange = Date.now();
 for (const step of expand(sc.steps)) {
   if (st.failure) break;
   st.log.push(`${now()} [step] ${step}`);
-  if (step.startsWith("@")) {
+  if (step === "@DoStartScreen" || step === "start") {
+    const end = Date.now() + (step === "@DoStartScreen" ? 12000 : STEP_S * 1000);
+    while (!st.startScreen && !offers()?.items.includes("LoadProfile") && !st.failure && Date.now() < end) {
+      if (frozen()) { fail("freeze", { step }); break; }
+      await sleep(100);
+    }
+    if (st.startScreen) await sleep(200);
+  }
+  else if (step.startsWith("@")) {
     const re = new RegExp(step.slice(1)), from = Math.max(0, st.screens.length - 1), seen = () => st.screens.slice(from).some((s) => re.test(s.items.join("|")));
     for (const end = Date.now() + STEP_S * 1000; !seen() && !st.failure;) {
       if (Date.now() > end) { fail("stuck", { step }); break; }
-      await quiet(); await sleep(1500); if (!seen()) await press("z");
+      await quiet(); await sleep(200); if (!seen()) await press("z");
     }
   }
   else if (step.startsWith("pick:")) { if (!(await pick(step.slice(5), STEP_S))) break; }
@@ -283,7 +321,16 @@ for (const step of expand(sc.steps)) {
       }
     }
   }
-  else if (step.startsWith("race:")) await race(+step.slice(5), picEvery);
+  else if (step.startsWith("race:")) {
+    const paced = (on) => process.env.QA_PACE && page.evaluate((v) => { if (globalThis.__pace) __pace.on = v; }, on).catch((e) => st.log.push(`${now()} [pace] ${e.message}`));
+    // QA_TRACE=<file>: 6 s of the race as a Chrome trace with every thread's CPU samples (read with tools/trace_hot.mjs)
+    const trace = process.env.QA_TRACE && (async () => {
+      await sleep(10000);
+      await page.tracing.start({ path: process.env.QA_TRACE, categories: ["toplevel", "v8", "disabled-by-default-v8.cpu_profiler", "disabled-by-default-devtools.timeline", ...(process.env.QA_TRACE_CATS ? process.env.QA_TRACE_CATS.split(",") : [])] });   // QA_TRACE_CATS=gpu,gpu.angle,...: more
+      await sleep(6000); await page.tracing.stop();
+    })().catch((e) => st.log.push(`${now()} [trace] ${e.message}`));
+    await sleep(process.env.QA_PACE ? 3000 : 0); await paced(true); await race(+step.slice(5), picEvery); await paced(false); await trace;
+  }
   else if (step === "finish") { const n0 = st.raceEndN; await until(() => st.raceEndN > n0, FINISH_S, step); }
   else if (step.startsWith("session:")) await runSessions(step.slice(8));
   else if (step === "light") await measureLight();
@@ -301,17 +348,35 @@ const fceLog = await page.evaluate((max) => (globalThis.Module && Module.fceLogT
   .catch((e) => { st.log.push(`${now()} [fceLog] ${e.message}`); return ""; });
 const wasmMem = await page.evaluate(() => globalThis.__fceMem ? globalThis.__fceMem.buffer.byteLength : null)
   .catch((e) => { st.log.push(`${now()} [mem] ${e.message}`); return null; });
+// how much of that window the game writes: MiB of 64 KiB pages holding any non-zero word, per region (kernel.h mem::)
+const memUsed = await page.evaluate(() => {
+  if (!globalThis.__fceMem) return null;
+  const a = new Int32Array(globalThis.__fceMem.buffer), P = 16384, out = {};
+  const at = [["main", 0], ["data", 0x10000000], ["stacks", 0x12000000], ["hle", 0x13000000], ["user", 0x15000000],
+    ["rsx", 0x23000000], ["host", 0x33000000], ["", a.byteLength]];
+  for (let r = 0; r + 1 < at.length; r++) {
+    let n = 0;
+    for (let w = at[r][1] / 4; w < at[r + 1][1] / 4; w += P)
+      for (let i = w; i < w + P; i++) if (a[i]) { n++; break; }
+    out[at[r][0]] = Math.round(n / 16);
+  }
+  return out;
+}).catch((e) => { st.log.push(`${now()} [mem] ${e.message}`); return null; });
 if (process.env.SEED_OUT) {
   const db = await page.evaluate(() => { const d = globalThis.Module?.fceShaderDb?.(); return d ? Array.from(d) : null; })
     .catch((e) => { st.log.push(`${now()} [seed] ${e.message}`); return null; });
   if (db) fs.writeFileSync(process.env.SEED_OUT, Buffer.from(db));
 }
+const pace = process.env.QA_PACE ? await page.evaluate(() => {
+  const p = globalThis.__pace, s = [...p.probes].sort((a, b) => a - b);
+  return { refreshes_per_frame: p.hist, probe_n: s.length, probe_ms_p50: s[s.length >> 1], probe_ms_max: s[s.length - 1] };
+}).catch((e) => { st.log.push(`${now()} [pace] ${e.message}`); return null; }) : null;
 await browser.close();
 fs.writeFileSync(pic.replace(/\.png$/, ".log"), st.log.join("\n") + "\n");
 if (fceLog) fs.writeFileSync(pic.replace(/\.png$/, ".fce.log"), fceLog);
 if (st.failure) st.failure.main = watchdogTail(st).main;
 const res = { scenario: which, ok: !st.failure, ...(st.failure || {}), secs: now(), menus: menusOf(st),
-              race_fps: st.raceFps, wasm_mem_mib: wasmMem == null ? null : wasmMem / 1048576, ...(workerProbe ? { cpu_throttle: qaCpu, worker_probe: workerProbe } : {}), ...(qaView ? { view: qaView } : {}), ...(sessionRuns.length ? { session_runs: sessionRuns } : {}), ...(crawlRes ? { crawl: crawlRes } : {}), ...(light ? { light } : {}),
+              race_fps: st.raceFps, ...(pace ? { pace } : {}), wasm_mem_mib: wasmMem == null ? null : wasmMem / 1048576, mem_used_mib: memUsed,...(workerProbe ? { cpu_throttle: qaCpu, worker_probe: workerProbe } : {}), ...(qaView ? { view: qaView } : {}), ...(sessionRuns.length ? { session_runs: sessionRuns } : {}), ...(crawlRes ? { crawl: crawlRes } : {}), ...(light ? { light } : {}),
               fps_mean: st.fps.length ? +(st.fps.reduce((a, b) => a + b, 0) / st.fps.length).toFixed(1) : null, pic };
 console.log(JSON.stringify(res));
 process.exit(st.failure ? 1 : 0);

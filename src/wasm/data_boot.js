@@ -34,8 +34,11 @@
     const response = await fetch(manifestUrl);
     if (!response.ok) throw new Error(manifestUrl + ' returned HTTP ' + response.status);
     const manifest = await response.json();
+    // alias: an unpacked archive (tools/stage_unpacked_disc.py) is served under its own name, so the retail bytes at
+    // the old URL never meet the unpacked layout's offsets (and the reverse) in a browser or edge cache.
+    const alias = manifest.alias || {};
     files = Object.entries(manifest.files).map(([path, size]) => {
-      const parts = path.split('/');
+      const parts = (alias[path] || path).split('/');
       if (!parts.every(part => part && part !== '.' && part !== '..' && !part.includes('\\')) ||
           !Number.isSafeInteger(size) || size < 0) {
         throw new Error('invalid manifest entry: ' + path);

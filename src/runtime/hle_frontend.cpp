@@ -267,7 +267,8 @@ function H.qaMenu(menu, what)
     for i = 1, menu.mMenuItemCount or 0 do
       local o = type(objs) == "table" and objs[i] or nil
       local label = type(o) == "table" and (o.mText or o.mLabel or o.mName or o.mTitle or o.mString) or nil
-      names[i] = type(items) == "table" and items[i] ~= nil and tostring(items[i]) or label ~= nil and tostring(label) or tostring(i)
+      local text = type(menu.mMenuTextItems) == "table" and menu.mMenuTextItems[i] or nil
+      names[i] = (label or text) == "FEEDBACK" and "fbFeedback" or type(items) == "table" and items[i] ~= nil and tostring(items[i]) or label ~= nil and tostring(label) or tostring(i)
       if label == nil and type(o) == "table" and not S.qaKeys then   -- once: what an unnamed item carries
         S.qaKeys = true
         local k = {}
@@ -422,6 +423,7 @@ function H.patchLifecycle(cls, isTextMenu)
   local onActivate = cls.onActivate
   if onActivate ~= nil then
     cls.onActivate = function(self)
+      os.getenv("F1CE_BOOT_TURBO_END_MENU")
       H.unfocus()
       if isTextMenu and H.isMainMenu(self) then
         Q.onMainMenu = true
@@ -450,6 +452,10 @@ function H.patchLifecycle(cls, isTextMenu)
         pcall(H.bpOpen, self)
       end
       pcall(H.servedOnly, self)
+      if Q.onMainMenu and S.mainMenu == self then
+        local okf, errf = pcall(H.fbRow, self)
+        if not okf then H.report(errf) end
+      end
       if S.autoPractice == nil and S.mpPractice == nil and not S.bootLoadingProfile then
         os.getenv("F1CE_RACE_HANDOFF_END")
       end
@@ -486,6 +492,10 @@ function H.patchLifecycle(cls, isTextMenu)
         pcall(H.mpFill, self)
       end
       pcall(H.servedOnly, self)
+      if Q.onMainMenu and S.mainMenu == self then
+        local okf, errf = pcall(H.fbRow, self)
+        if not okf then H.report(errf) end
+      end
       if S.autoPractice == nil and S.mpPractice == nil then
         os.getenv("F1CE_RACE_HANDOFF_END")
       end
@@ -504,6 +514,7 @@ function H.patchLifecycle(cls, isTextMenu)
         pcall(H.mpClose, self)
       end
       if isTextMenu and (S.mainMenu == self or H.isMainMenu(self)) then
+        pcall(H.olHide)
         Q.onMainMenu = false
         S.mainMenu = nil
         H.unfocus()
@@ -563,6 +574,10 @@ end
 function H.patchMenu(cls, isTextMenu)
   local moveSelection = cls.moveSelection
   cls.moveSelection = function(self, dir)
+    local oke, editing = pcall(H.olEditing, self)
+    if oke and editing then
+      return
+    end
     local ok, handled = pcall(H.quitMove, self, dir)
     if not ok then
       H.report(handled)
@@ -707,9 +722,21 @@ function H.patchNavigation(env)
         end
       end
     end
-    if Q.onMainMenu and not H.confirmOpen() and o.mShowNavButtons and o.mShowTitle ~= false then
-      if self.mButtons ~= nil and not os.getenv("F1CE_SCENE3D") and os.getenv("F1CE_WEB") then
-        pcall(H.drawMainMenuLobby, self)
+    if os.getenv("F1CE_WEB") and not S.olBroken then
+      local navOn = o.mShowNavButtons and o.mShowTitle ~= false and self.mButtons ~= nil and not os.getenv("F1CE_SCENE3D")
+      local ok, err = pcall(H.olFrame, self, navOn)
+      if not ok then
+        -- never again this session: the page hears the online UI is gone
+        S.olBroken = true
+        H.report(err)
+        if S.ol ~= nil then S.ol.vis = false end
+        print("[ui] main 0")
+      elseif navOn and not S.capBroken then
+        local okc, errc = pcall(H.olKeycaps, self)
+        if not okc then
+          S.capBroken = true
+          H.report(errc)
+        end
       end
     end
   end
@@ -851,13 +878,15 @@ function H.parseRooms()
   if S.roomsRaw == raw and S.roomsParsed ~= nil then
     return S.roomsParsed
   end
-  local out = {}
+  local out, players = {}, nil
   local pos = 1
   while pos <= string.len(raw) do
     local nl = string.find(raw, "\n", pos, true)
     local line = nl and string.sub(raw, pos, nl - 1) or string.sub(raw, pos)
     pos = nl and (nl + 1) or (string.len(raw) + 1)
-    if string.len(line) > 0 and line ~= "READY" then
+    if string.sub(line, 1, 2) == "P|" then
+      players = tonumber(string.sub(line, 3))
+    elseif string.len(line) > 0 and line ~= "READY" then
       local p = {}
       local at = 1
       while at <= string.len(line) do
@@ -867,12 +896,14 @@ function H.parseRooms()
       end
       if p[1] and p[2] and p[5] then
         local ph = p[7] or ""
-        table.insert(out, {kind = p[1], track = p[2], players = tonumber(p[3]) or 0, max = tonumber(p[4]) or 11, id = p[5], pending = (p[6] == "1"), phase = ph, inRace = (ph == "racing")})
+        table.insert(out, {kind = p[1], track = p[2], players = tonumber(p[3]) or 0, max = tonumber(p[4]) or 11, id = p[5],
+                           pending = (p[6] == "1"), phase = ph, inRace = (ph == "racing"), host = p[8] or ""})
       end
     end
   end
   S.roomsRaw = raw
   S.roomsParsed = out
+  S.players = players   -- drivers online (P|<n>, the Worker's /rooms/stream count); nil when the server sends none
   return out
 end
 
@@ -1048,28 +1079,32 @@ function H.bpSelect(m)
   return false
 end
 
-function H.drawMainMenuLobby(nb)
-  local rooms = H.parseRooms()
-  local r = rooms[1]
-  if r == nil then return end
-  if S.pen == nil then H.makeResources() end
-  if S.mainLobbyCol == nil then S.mainLobbyCol = colour(255, 92, 82, 255) end
-  local d = gDimensionDefs
-  local cx = d.screenWidth / 2
-  local y = gLayoutDefs.okButY + d.navigationButtonOffsetY
-  local tag = r.inRace and " [IN RACE]" or (r.pending and " [OPENING]" or "")
-  local msg
-  if r.kind == "gp" then
-    msg = "LIVE LOBBY LOCKED: GP " .. string.upper(r.track) .. " (" .. r.players .. "/" .. r.max .. ")" .. tag .. "  -  MULTIPLAYER"
-  else
-    msg = "LIVE LOBBY LOCKED: PRACTICE " .. string.upper(r.track) .. " (" .. r.players .. " ONLINE)" .. tag .. "  -  MULTIPLAYER"
+-- FEEDBACK, one more row at the end of the Main Menu: it shares the Extras outcome (the pictures are keyed by outcome) and
+-- opens the page's text box ("[ui] feedback open", index.html feedbackOpen).
+function H.fbRow(m)
+  if not os.getenv("F1CE_WEB") or os.getenv("F1CE_ONLINE_IMAGE") then return end
+  local n = table.getn(m.mMenuTextItems)
+  for i = 1, n do
+    if m.mMenuTextItems[i] == "FEEDBACK" then return end
   end
-  S.pos.x = cx
-  S.pos.y = y
-  S.penShadow.DrawShadow(msg, S.mainLobbyCol, nb.mShadowColour, S.pen, S.pos)
-  S.pen:position(S.pos)
-  S.pen:colour(S.mainLobbyCol)
-  S.pen:draw(msg)
+  for _, k in ipairs(H.rows) do
+    if type(m[k]) == "table" and m[k][n] ~= nil then m[k][n + 1] = m[k][n] end
+  end
+  m.mMenuTextItems[n + 1] = "FEEDBACK"
+  if type(m.mMenuOutcomeItems) == "table" then m.mMenuOutcomeItems[n + 1] = "Extras" end
+  if type(m.mHelpText) == "table" then m.mHelpText[n + 1] = "TELL US WHAT YOU THINK OR WHAT WENT WRONG" end
+  if type(m.mMenuItemCount) == "number" then m.mMenuItemCount = n + 1 end
+end
+
+-- true when the selected row was FEEDBACK
+function H.fbSelect(menu, idx)
+  if menu.mMenuTextItems == nil or menu.mMenuTextItems[idx] ~= "FEEDBACK" then return false end
+  if menu.mOutcomeSent == false and graph.is_top() then
+    sfx.play(sfx.select)
+    pcall(menu.resetAttract, menu)
+    print("[ui] feedback open")
+  end
+  return true
 end
 
 -- Multiplayer: the game's own Extras screen (Offline/Extras.lua), its rows replaced. Main Menu > MULTIPLAYER sends the
@@ -1115,10 +1150,12 @@ function H.mpItems()
                              out = "mpLive", help = help, action = "launch", spec = "prac:" .. r.track, cal = H.trackCal(r.track)})
       end
     else
-      local help = "NO ACTIVE LOBBY - CREATE SESSION"
-      table.insert(items, {label = "FREE PRACTICE ONLINE", out = "mpPrac", help = help, action = "page", page = "prac"})
-      table.insert(items, {label = "GRAND PRIX ONLINE", out = "mpGP", help = help, action = "page", page = "gp"})
+      table.insert(items, {label = "FREE PRACTICE ONLINE", out = "mpPrac", help = "NO ACTIVE LOBBY - CREATE SESSION", action = "page", page = "prac"})
+      table.insert(items, {label = "GRAND PRIX ONLINE", out = "mpGP", help = "OPEN A GRAND PRIX - EVERY DRIVER ONLINE IS CHALLENGED",
+                           action = "page", page = "gp"})
     end
+    -- the claimable online name (H.olNameRow keeps its label and help live)
+    table.insert(items, {label = H.olNameLabel(H.uiState()), out = "mpName", help = "SELECT TO CLAIM AN ONLINE NAME", action = "name"})
   else
     for i = 1, table.getn(H.tracks) do
       local t = H.tracks[i]
@@ -1141,6 +1178,9 @@ function H.mpHookBack(m)
   local orig = env.onBack
   local wrapped = function(a, b, c)
     local P = S.mp
+    if a == 1 and P ~= nil and P.menu ~= nil and H.uiState().edit then
+      return
+    end
     if a == 1 and P ~= nil and P.menu ~= nil and not P.refilling and (P.page ~= "home" or P.launching) then
       if P.menu.mOutcomeSent == false then
         sfx.play(sfx.back)
@@ -1213,10 +1253,13 @@ end
 function H.mpSelect(m)
   local P = S.mp
   local it = P.items ~= nil and P.items[m.mCurrentMenuItem] or nil
-  if it == nil or P.refilling or m.mOutcomeSent == true then
+  if it == nil or P.refilling or m.mOutcomeSent == true or H.uiState().edit then
     return
   end
-  if it.action == "page" then
+  if it.action == "name" then
+    sfx.play(sfx.select)
+    print("[ui] name edit")
+  elseif it.action == "page" then
     P.page = it.page
     -- only Grand Prix Online reloads into the online image: warm it (wasm, ONLINE.BIN, its lobby reads) here, not on
     -- opening the screen, where it cost ~258 MB even for players who go to Free Practice (that runs in this image)
@@ -1227,6 +1270,7 @@ function H.mpSelect(m)
   elseif it.action == "launch" then
     P.launching = true
     P.launchAt = H.now()
+    pcall(H.olLaunch, it.spec)
     os.getenv("F1CE_LAUNCH:" .. it.spec)
     H.mpRefill(m)
   end
@@ -1295,6 +1339,665 @@ function H.mpPracticeStep()
   print("[qa] practice_auto start track=" .. tostring(pr.track))
 end
 
+-- Online presence (web) in the menus' own grammar. Main Menu: a "N ONLINE" badge with a red light after the
+-- MULTIPLAYER label (red while the row is highlighted, the rows' grey otherwise; it follows the label's own position
+-- and pen, which the menu enlarges on highlight), that row's help ticker (mHelpText) carrying the live sentence, and
+-- while MULTIPLAYER is highlighted an ONLINE NOW table at the right in the Player Statistics grammar (chrome header,
+-- zebra rows, grey labels right-aligned on a 168 px column, black values). The Multiplayer screen (H.mp*) shows the
+-- same table; its DRIVER NAME row edits the claimable name: "[ui] name edit" hands the keyboard to the page, whose
+-- state comes back through F1CE_UI_SYNC (name, claimed, edit, text, msg, avail, mobile), the row shows the typed text
+-- and the status goes into its help ticker, and pad or menu input is dropped while editing (H.olEditing). "[ui] main
+-- 1|0" tells the page when the Main Menu or the Multiplayer screen is up. The nav bar's PS3 prompts get the keyboard
+-- key beside them (H.olKeycaps). Layout is a 1280x720 design, y down, mapped to gDimensionDefs (y up there: a
+-- rectangle's y is its bottom edge, a texture's t runs from the picture's bottom).
+-- the disc has no Monaco flag: Monaco's red over white is cut from Italy's own bands (H.olValue, row.mc)
+H.trackFlag = {bahrain = "Bahrain", melbourne = "Australia", silverstone = "Britain", canada = "Canada", monza = "Italy",
+               suzuka = "Japan", brazil = "Brazil", monaco = "Italy"}
+
+function H.trackLabel(id)
+  for i = 1, table.getn(H.tracks) do
+    if H.tracks[i].id == id then return H.tracks[i].label end
+  end
+  return string.upper(id or "")
+end
+
+function H.uiState()
+  os.getenv("F1CE_UI_SYNC")
+  local raw = F1CE_UI_RAW or ""
+  if S.uiRaw == raw and S.ui ~= nil then
+    return S.ui
+  end
+  local u = {name = "", claimed = false, edit = false, text = "", msg = "", avail = "", mobile = false}
+  local pos = 1
+  while pos <= string.len(raw) do
+    local nl = string.find(raw, "\n", pos, true)
+    local line = nl and string.sub(raw, pos, nl - 1) or string.sub(raw, pos)
+    pos = nl and (nl + 1) or (string.len(raw) + 1)
+    local eq = string.find(line, "=", 1, true)
+    if eq then
+      local k, v = string.sub(line, 1, eq - 1), string.sub(line, eq + 1)
+      if k == "name" or k == "text" or k == "msg" or k == "avail" then
+        u[k] = string.upper(string.sub(v, 1, 24))
+      elseif k == "claimed" or k == "edit" or k == "mobile" then
+        u[k] = v == "1"
+      end
+    end
+  end
+  S.uiRaw = raw
+  S.ui = u
+  return u
+end
+
+function H.ease(t)
+  if t <= 0 then return 0 end
+  if t >= 1 then return 1 end
+  local v = 1 - t
+  return 1 - v * v * v
+end
+
+function H.olQa(s)
+  if H.qa then print("[qa] online " .. s) end
+end
+
+-- a texture by path, loaded once (false when the wads lack it, so that piece is not drawn)
+function H.olTex(path)
+  local D = S.ol
+  local t = D.tex[path]
+  if t == nil then
+    local ok, v = pcall(texture, path)
+    t = ok and v or false
+    if t then
+      t:wrapu(texture.clamp)
+      t:wrapv(texture.clamp)
+    end
+    D.tex[path] = t
+  end
+  return t
+end
+
+-- pens, colours (9 alpha steps each, so a fade never makes a colour per frame), sprites: made once, in the navigation
+-- bar's own callback as the game makes its own
+function H.olInit()
+  local d = gDimensionDefs
+  local D = {sw = d.screenWidth, sh = d.screenHeight, n = 0, spr = {}, tex = {}, flags = {}, ns = {}, vis = false,
+             chal = "", chalAt = -9, lightsAt = -9, lightsOut = false, players = -1, panel = false, panelAt = -9,
+             panelOffAt = -9, rows = {}, rc = {}, lastFetch = 0, capW = {}, hc = {}, nc = {}}
+  S.ol = D
+  D.kx, D.ky = D.sw / 1280, D.sh / 720
+  D.yup = gLayoutDefs.okButY < D.sh / 2
+  D.small, D.med, D.lab, D.tick = pen(gFonts.Small), pen(gFonts.Medium), pen(gFonts.Small), pen(gFonts.Small)
+  D.tiny = pen(gFonts.Tiny or gFonts.Small)
+  local pens = {D.small, D.med, D.lab, D.tick, D.tiny}
+  for i = 1, 5 do
+    pens[i]:scalex(1)
+    pens[i]:alignv(pen.alignbottom)
+    pens[i]:alignh(pen.alignleft)
+    pens[i]:subpixels(true)
+  end
+  D.lab:alignh(pen.alignright)
+  D.tick:alignh(pen.aligncentre)
+  D.pos = point(0, 0)
+  D.C = {}
+  local defs = {ink = {17, 17, 17, 1}, grey = {128, 128, 128, 1}, lab = {138, 138, 138, 1}, red = {225, 6, 0, 1},
+                green = {31, 157, 58, 1}, white = {255, 255, 255, 1}, shadow = {150, 150, 150, 0.7},
+                dark = {0, 0, 0, 0.85}}
+  for name, c in pairs(defs) do
+    local t = {}
+    for k = 0, 8 do t[k] = colour(c[1], c[2], c[3], math.floor(k * 255 / 8 * c[4])) end
+    D.C[name] = t
+  end
+  H.olInitArt(D)
+  D.liveW = D.tiny:width("LIVE") / D.kx
+  H.olQa("init sw=" .. tostring(D.sw) .. " sh=" .. tostring(D.sh) .. " small=" .. tostring(D.small:height(gFonts.LetterAUniCode)) ..
+         " tiny=" .. tostring(D.tiny:height(gFonts.LetterAUniCode)))
+  H.olQa("art lights=" .. tostring(D.lightsTex ~= false) .. " tick=" .. tostring(D.tickTex ~= false) .. " bar=" ..
+         tostring(D.barTex ~= false) .. " cap=" .. tostring(D.capEnd ~= false and D.capMid ~= false) .. " dot=" .. tostring(D.dotTex ~= false))
+end
+
+function H.olInitArt(D)
+  for i = 1, 96 do D.spr[i] = sprite() end
+  D.lightsTex = H.olTex("HUD/Textures/HUD06_PS3_startlights.pct")
+  D.tickTex = H.olTex("Frontend/Textures/Tick.pct")
+  D.barTex = H.olTex("Frontend/Textures/Table_Header_Bar.pct")
+  D.capEnd = H.olTex("Frontend/Textures/Btn_White_End.pct")
+  D.capMid = H.olTex("Frontend/Textures/Btn_White_Mid.pct")
+  -- the track map's red car dot (16 x 16, top-left cell of the 64 x 128 atlas, t from the top): the badge's live dot
+  D.dotTex = H.olTex("HUD/Textures/MapTeamIcon06.pct")
+  D.lt, D.cap = {}, {}
+  for i = 1, 6 do D.lt[i] = sprite() end
+  for i = 1, 6 do D.cap[i] = sprite() end
+  D.flag, D.flag2, D.tickS, D.bar, D.dot = sprite(), sprite(), sprite(), sprite(), sprite()
+  if D.dotTex then D.dot:texture(D.dotTex) end
+  if D.lightsTex then for i = 1, 6 do D.lt[i]:texture(D.lightsTex) end end
+  if D.tickTex then D.tickS:texture(D.tickTex) end
+  if D.barTex then D.bar:texture(D.barTex) end
+  if D.capEnd and D.capMid then
+    for i = 1, 6 do D.cap[i]:texture(math.mod(i, 3) == 2 and D.capMid or D.capEnd) end
+  end
+end
+
+function H.dX(x)
+  return x * S.ol.kx
+end
+
+function H.dY(y)
+  local D = S.ol
+  if D.yup then return D.sh - y * D.ky end
+  return y * D.ky
+end
+
+-- design y (down) of a screen y (gDimensionDefs units)
+function H.dYs(y)
+  local D = S.ol
+  if D.yup then return (D.sh - y) / D.ky end
+  return y / D.ky
+end
+
+-- a filled box from its top-left corner, design units
+function H.dBox(x, y, w, h, r, g, b, a)
+  local D = S.ol
+  D.n = D.n + 1
+  local sp = D.spr[D.n]
+  if sp == nil or w <= 0 or h <= 0 or a <= 0 then return end
+  sp:colour(r, g, b, a)
+  if D.yup then
+    sp:rectangle(H.dX(x), H.dY(y + h), w * D.kx, h * D.ky)
+  else
+    sp:rectangle(H.dX(x), H.dY(y), w * D.kx, h * D.ky)
+  end
+  sp:draw()
+end
+
+-- a textured quad from its top-left corner; the texture region is s0..s1 across and y0..y1 down from the picture's top
+function H.dQuad(sp, x, y, w, h, s0, s1, y0, y1)
+  local D = S.ol
+  if w <= 0 or h <= 0 then return end
+  if D.yup then
+    sp:rectangle(H.dX(x), H.dY(y + h), w * D.kx, h * D.ky)
+  else
+    sp:rectangle(H.dX(x), H.dY(y), w * D.kx, h * D.ky)
+  end
+  sp:sts(s0, 1 - y1, s1 - s0, y1 - y0)
+  sp:draw()
+end
+
+-- text with its pen bottom at design y; shadow = true (the menus' grey drop shadow) or a colour table; returns its width
+function H.dText(p, s, x, y, col, k, shadow)
+  local D = S.ol
+  D.pos.x = H.dX(x)
+  D.pos.y = H.dY(y)
+  if shadow and S.penShadow ~= nil and k > 0 then
+    S.penShadow.DrawShadow(s, col[k], (shadow == true and D.C.shadow or shadow)[k], p, D.pos)
+  end
+  p:position(D.pos)
+  p:colour(col[k])
+  p:draw(s)
+  return p:width(s) / D.kx
+end
+
+function H.olNum(n)
+  local D = S.ol
+  local s = D.ns[n]
+  if s == nil then
+    s = tostring(n)
+    D.ns[n] = s
+  end
+  return s
+end
+
+function H.olMainUp()
+  local m = S.mainMenu
+  if not Q.onMainMenu or m == nil or m.mOutcomeSent == true or H.confirmOpen() then return false end
+  return graph.is_top() and S.mpPractice == nil and S.autoPractice == nil
+end
+
+function H.olMpUp()
+  local P = S.mp
+  return P ~= nil and P.menu ~= nil and P.menu.mOutcomeSent ~= true and S.mpPractice == nil and graph.is_top()
+end
+
+-- the Multiplayer screen with the name field open: its rows, select and back are the page's keyboard's, not the pad's
+function H.olEditing(menu)
+  return S.mp ~= nil and S.mp.menu == menu and H.uiState().edit
+end
+
+function H.olFlag(id)
+  local D = S.ol
+  local t = D.flags[id]
+  if t == nil then
+    local name = H.trackFlag[id]
+    t = name and H.olTex("Frontend/Textures/Profile/Flags/" .. name .. ".pct") or false
+    D.flags[id] = t
+  end
+  return t
+end
+
+-- the start-light gantry: five cells of HUD06_PS3_startlights (4 x 2 atlas, top row: lit red, dark, lit green);
+-- red / green = how many lights show that colour from the left, the rest dark
+function H.olLights(x, y, size, red, green, a)
+  local D = S.ol
+  local step = size + 2
+  H.dBox(x - 3, y - 3, 5 * step + 4, size + 6, 20, 23, 27, a)
+  if not D.lightsTex then return end
+  for i = 1, 5 do
+    local col = 0.25
+    if i <= green then col = 0.5 elseif i <= red then col = 0 end
+    D.lt[i]:colour(255, 255, 255, a)
+    H.dQuad(D.lt[i], x + (i - 1) * step, y, size, size, col + 0.004, col + 0.246, 0.004, 0.496)
+  end
+end
+
+-- the "N ONLINE" badge after the MULTIPLAYER label, on the label's own position and pen
+function H.olBadge(m, i, now)
+  local D = S.ol
+  local o = m.mMenuObjects ~= nil and m.mMenuObjects[i] or nil
+  local b = o ~= nil and o.mButton or nil
+  if D.players < 0 or b == nil or b.mTextPosition == nil or b.mPen == nil then return end
+  local hi = o.mState == 1
+  local p = hi and D.small or D.tiny
+  local lh, bh = b.mPen:height(gFonts.LetterAUniCode), p:height(gFonts.LetterAUniCode)
+  local x = (b.mTextPosition.x + o:getNameWidth()) / D.kx + (hi and 18 or 12)
+  -- capitals centred on the label's: both pens put them at about 0.53 of their height above the pen's bottom
+  local yc = H.dYs(b.mTextPosition.y + 0.53 * lh)
+  local k = 8
+  local ct = now - D.chalAt
+  if ct < 0.6 and math.mod(math.floor(ct / 0.15), 2) == 1 then k = 2 end
+  local ds = bh * 0.56 / D.ky
+  if D.dotTex then
+    D.dot:colour(255, 255, 255, math.floor(k * 255 / 8))
+    H.dQuad(D.dot, x, yc - ds / 2, ds, ds, 0.5 / 64, 15.5 / 64, 0.5 / 128, 15.5 / 128)
+  end
+  if D.badgeN ~= D.players then
+    D.badgeN = D.players
+    D.badge = D.players .. " ONLINE"
+  end
+  H.dText(p, D.badge, x + ds + 6, yc + 0.53 * bh / D.ky, hi and D.C.red or D.C.grey, k, true)
+end
+
+-- MULTIPLAYER's help ticker: the live sentence (the game's own text while nothing is known)
+function H.olHelpMain(m, i, r, u)
+  local D = S.ol
+  local c = D.hc
+  if D.help0 == nil then D.help0 = m.mHelpText ~= nil and m.mHelpText[i] or false end
+  if c.rr ~= S.roomsRaw or c.ur ~= S.uiRaw or c.pl ~= D.players then
+    c.rr, c.ur, c.pl = S.roomsRaw, S.uiRaw, D.players
+    local s = nil
+    if r ~= nil then
+      local race = (r.kind == "gp" and "GRAND PRIX " or "FREE PRACTICE ") .. H.trackLabel(r.track) .. " " .. r.players .. "/" .. r.max
+      if r.host ~= "" and string.upper(r.host) ~= u.name then
+        s = string.upper(r.host) .. " CHALLENGES YOU - " .. race .. " - SELECT MULTIPLAYER TO JOIN"
+      elseif r.inRace then
+        s = race .. " IN RACE - SELECT MULTIPLAYER TO QUEUE"
+      else
+        s = race .. " - SELECT MULTIPLAYER TO JOIN"
+      end
+    elseif D.players >= 0 then
+      s = D.players .. (D.players == 1 and " DRIVER ONLINE" or " DRIVERS ONLINE") .. " - SELECT MULTIPLAYER TO RACE THEM"
+    end
+    c.s = s or D.help0
+  end
+  if c.s and m.mHelpText ~= nil and m.mHelpText[i] ~= c.s then
+    m.mHelpText[i] = c.s
+    H.olQa("help " .. tostring(c.s))
+    if m.mCurrentMenuItem == i and gNavigationHelp ~= nil then gNavigationHelp.setText(c.s) end
+  end
+end
+
+-- the Multiplayer screen's DRIVER NAME row: the name, or the typed text with a caret; its status in the help ticker
+function H.olNameLabel(u)
+  return "DRIVER NAME   " .. (u.name ~= "" and u.name or "NOT SET")
+end
+
+function H.olNameRow(m, u, now)
+  local D = S.ol
+  local P = S.mp
+  local idx = nil
+  for i = 1, table.getn(P.items or {}) do
+    if P.items[i].out == "mpName" then idx = i end
+  end
+  local o = idx and m.mMenuObjects ~= nil and m.mMenuObjects[idx] or nil
+  if o == nil then return end
+  local c = D.nc
+  local blink = u.edit and math.mod(math.floor(now * 2.2), 2) == 0
+  if c.ed ~= u.edit or c.tx ~= u.text or c.bl ~= blink or c.nm ~= u.name or c.o ~= o then
+    c.ed, c.tx, c.bl, c.nm, c.o = u.edit, u.text, blink, u.name, o
+    local lbl = u.edit and ("DRIVER NAME   " .. u.text .. (blink and "_" or "")) or H.olNameLabel(u)
+    o.mLTitle, o.mTitle = lbl, lbl
+    m.mMenuTextItems[idx] = lbl
+  end
+  local s
+  if u.edit then
+    s = u.msg ~= "" and u.msg or "TYPE A NAME - ENTER CLAIMS IT"
+  else
+    s = u.claimed and "YOUR ONLINE NAME IS CLAIMED - SELECT TO CHANGE IT" or "SELECT TO CLAIM AN ONLINE NAME"
+  end
+  if m.mHelpText ~= nil and m.mHelpText[idx] ~= s then
+    m.mHelpText[idx] = s
+    if m.mCurrentMenuItem == idx and gNavigationHelp ~= nil then gNavigationHelp.setText(s) end
+  end
+end
+
+-- the ONLINE NOW rows, rebuilt only when what they show changed: {lab, kind, a, b, bc, flag, tick}
+function H.olRows(r, u, mp, launching)
+  local D = S.ol
+  local c = D.rc
+  if c.rr == S.roomsRaw and c.ur == S.uiRaw and c.pl == D.players and c.mp == mp and c.la == launching and c.lo == D.lightsOut then
+    return D.rows
+  end
+  c.rr, c.ur, c.pl, c.mp, c.la, c.lo = S.roomsRaw, S.uiRaw, D.players, mp, launching, D.lightsOut
+  local rows = {}
+  table.insert(rows, {lab = "Drivers online", kind = "big", a = D.players >= 0 and H.olNum(D.players) or "-"})
+  if r ~= nil then
+    local race = (r.kind == "gp" and "GRAND PRIX - " or "FREE PRACTICE - ") .. H.trackLabel(r.track)
+    table.insert(rows, {lab = "Live race", a = race, flag = H.olFlag(r.track), mc = r.track == "monaco"})
+    local ph = "IN LOBBY"
+    if r.inRace then ph = "RACING" elseif r.pending then ph = "OPENING" elseif r.phase == "countdown" then ph = "STARTING" end
+    table.insert(rows, {lab = "Grid", kind = "grid", a = r.players .. "/" .. r.max .. "  -  " .. ph})
+    if r.host ~= "" then
+      local mine = string.upper(r.host) == u.name
+      table.insert(rows, {lab = "Host", a = string.upper(r.host), b = mine and "YOU" or "CHALLENGES YOU", bc = mine and D.C.grey or D.C.red})
+    end
+  else
+    table.insert(rows, {lab = "Live race", a = mp and "NONE - OPEN A GRAND PRIX" or "NONE - OPEN ONE IN MULTIPLAYER"})
+    if launching and D.lightsAt > 0 then
+      table.insert(rows, {lab = "Grid", kind = "grid", a = D.lightsOut and "LIGHTS OUT" or "LOCKING YOUR LOBBY"})
+    end
+  end
+  if not u.mobile then
+    table.insert(rows, {lab = "Your name", a = u.name ~= "" and u.name or "NOT SET", tick = u.claimed,
+                        b = u.claimed and "CLAIMED" or "UNCLAIMED", bc = u.claimed and D.C.green or D.C.grey})
+  end
+  D.rows = rows
+  return rows
+end
+
+-- one row's value from the column at x (design), row top at top
+function H.olValue(row, x, top, k, now, r, launching)
+  local D = S.ol
+  local a = math.floor(k * 255 / 8)
+  if row.kind == "big" then
+    H.dText(D.med, row.a, x, top + 33, D.C.ink, k, true)
+    return
+  end
+  if row.flag then
+    D.flag:texture(row.flag)
+    D.flag:colour(255, 255, 255, a)
+    if row.mc then
+      D.flag2:texture(row.flag)
+      D.flag2:colour(255, 255, 255, a)
+      H.dQuad(D.flag, x, top + 11, 26, 6.5, 0.72, 0.95, 0.05, 0.95)
+      H.dQuad(D.flag2, x, top + 17.5, 26, 6.5, 0.42, 0.58, 0.05, 0.95)
+    else
+      H.dQuad(D.flag, x, top + 11, 26, 13, 0.01, 0.99, 0.02, 0.98)
+    end
+    x = x + 34
+  end
+  if row.kind == "grid" then
+    local red, green = 0, 0
+    if launching and D.lightsAt > 0 then
+      if not D.lightsOut then red = math.floor((now - D.lightsAt) / 0.12) + 1 end
+      if red > 5 then red = 5 end
+    elseif r ~= nil and (r.inRace or r.phase == "countdown") then
+      green = 5
+    elseif r ~= nil then
+      red = math.ceil(5 * r.players / (r.max > 0 and r.max or 11))
+      if red < 1 then red = 1 end
+      if red > 5 then red = 5 end
+    end
+    H.olLights(x + 3, top + 9, 18, red, green, a)
+    x = x + 5 * 20 + 16
+  end
+  local w = H.dText(D.small, row.a, x, top + 28, D.C.ink, k, true)
+  if row.b then
+    local bx = x + w + 10
+    if row.tick and D.tickTex then
+      D.tickS:colour(31, 157, 58, a)
+      H.dQuad(D.tickS, bx, top + 9, 18, 18, 0, 1, 0, 1)
+      bx = bx + 22
+    end
+    H.dText(D.tiny, row.b, bx, top + 27, row.bc, k, false)
+  end
+end
+
+-- the chrome header: Table_Header_Bar's gradient darkened, the red double slash, ONLINE NOW and the LIVE tag
+function H.olHeader(x, y, w, k)
+  local D = S.ol
+  local a = math.floor(k * 255 / 8)
+  if D.barTex then
+    D.bar:colour(84, 84, 84, a)
+    H.dQuad(D.bar, x, y, w, 36, 0.02, 0.98, 0.01, 19 / 32)
+  else
+    H.dBox(x, y, w, 36, 32, 32, 32, a)
+  end
+  H.dBox(x, y + 35, w, 1, 0, 0, 0, a)
+  for s = 0, 1 do
+    for j = 0, 5 do
+      H.dBox(x + 11 + s * 8 + (5 - j) * 1.7, y + 4 + j * 4.7, 4, 5.2, 225, 6, 0, a)
+    end
+  end
+  H.dText(D.small, "ONLINE NOW", x + 36, y + 28, D.C.white, k, D.C.dark)
+  local tx = x + w - 14 - D.liveW - 12
+  H.dBox(tx, y + 10, D.liveW + 12, 17, 225, 6, 0, a)
+  H.dText(D.tiny, "LIVE", tx + 6, y + 26, D.C.white, k, false)
+end
+
+-- ONLINE NOW at the right (x 664, y 352, 566 wide, header and rows 36): in from the right in 220 ms with the rows 40 ms
+-- apart, out in a 150 ms fade
+function H.olPanel(rows, now, r, launching)
+  local D = S.ol
+  local a, t = 1, 9
+  if D.panel then
+    t = now - D.panelAt
+  else
+    a = 1 - (now - D.panelOffAt) / 0.15
+    if a <= 0 then return end
+  end
+  local n = table.getn(rows)
+  local x0, y0, w = 664, 352, 566
+  local e0 = H.ease(t / 0.22)
+  local xs = x0 + 90 * (1 - e0)
+  H.dBox(xs + 4, y0 + 6, w, 36 * (n + 1), 0, 0, 0, math.floor(60 * a * e0))
+  H.olHeader(xs, y0, w, math.floor(a * e0 * 8 + 0.5))
+  for i = 1, n do
+    local ei = H.ease((t - 0.04 * i) / 0.22)
+    local xi = x0 + 90 * (1 - ei)
+    local top = y0 + 36 * i
+    local ki = math.floor(a * ei * 8 + 0.5)
+    local z = math.mod(i, 2) == 1 and 246 or 228
+    H.dBox(xi, top, w, 36, z, z, z, math.floor(237 * a * ei))
+    if ki > 0 then
+      H.dText(D.lab, rows[i].lab, xi + 152, top + 27, D.C.lab, ki, false)
+      H.olValue(rows[i], xi + 168, top, ki, now, r, launching)
+    end
+  end
+end
+
+function H.olShow(want, now)
+  local D = S.ol
+  if want and not D.panel then
+    D.panel, D.panelAt = true, now
+    H.olQa("panel 1")
+  elseif not want and D.panel then
+    D.panel, D.panelOffAt = false, now
+    H.olQa("panel 0")
+  end
+end
+
+function H.olMpIndex(m)
+  local out = m.mMenuOutcomeItems
+  if out == nil then return nil end
+  for i = 1, table.getn(out) do
+    if out[i] == "MultiPlayer" then return i end
+  end
+  return nil
+end
+
+-- every frame of the navigation bar (web)
+function H.olFrame(nb, navOn)
+  local D = S.ol
+  if D == nil then
+    if not navOn then return end
+    H.olInit()
+    D = S.ol
+  end
+  D.n = 0
+  local now = H.now()
+  local main = navOn and H.olMainUp()
+  local mp = navOn and not main and H.olMpUp()
+  local on = main or mp
+  if on then
+    D.offAt = nil
+    if not D.vis then
+      D.vis = true
+      print("[ui] main 1")
+    end
+  elseif D.vis then
+    -- the page hears 0 only once the screens are gone for 0.25 s (Main Menu <-> Multiplayer swaps one frame apart)
+    D.offAt = D.offAt or now
+    if now - D.offAt >= 0.25 then
+      D.vis = false
+      print("[ui] main 0")
+    end
+  end
+  if not on then
+    D.panel, D.panelOffAt = false, -9
+    if navOn and not S.mp then H.olTicker(now) end
+    return
+  end
+  local r = H.parseRooms()[1]
+  local u = H.uiState()
+  if main and now - D.lastFetch >= 15 then
+    D.lastFetch = now
+    os.getenv("F1CE_ROOMS_FETCH")
+  end
+  if S.players ~= nil and S.players ~= D.players then D.players = S.players end
+  if D.lightsAt > 0 and not D.lightsOut and now - D.lightsAt >= 0.9 then
+    D.lightsOut = true
+    H.olQa("lights out")
+  end
+  H.olChallenge(r, u, now)
+  local launching = mp and S.mp.launching == true
+  if main then
+    local m = S.mainMenu
+    local i = H.olMpIndex(m)
+    if i == nil then return end
+    H.olBadge(m, i, now)
+    H.olHelpMain(m, i, r, u)
+    H.olShow(m.mMenuObjects ~= nil and m.mMenuObjects[i] ~= nil and m.mMenuObjects[i].mState == 1, now)
+  else
+    H.olShow(true, now)
+    H.olNameRow(S.mp.menu, u, now)
+  end
+  H.olPanel(H.olRows(r, u, mp, launching), now, r, launching)
+end
+
+-- a new challenge (another driver's open lobby): flashes the badge
+function H.olChallenge(r, u, now)
+  local D = S.ol
+  if D.keyRr == S.roomsRaw and D.keyUr == S.uiRaw then return end
+  D.keyRr, D.keyUr = S.roomsRaw, S.uiRaw
+  local key = ""
+  if r ~= nil and not r.inRace and r.host ~= "" and string.upper(r.host) ~= u.name then key = r.id .. ":" .. r.host .. ":" .. r.track end
+  if key ~= D.chal then
+    D.chal = key
+    if key ~= "" then
+      D.chalAt = now
+      H.olQa("challenge " .. key)
+    end
+  end
+end
+
+-- the Multiplayer screen started a launch: a CHALLENGE (hosting a Grand Prix) runs the GRID row's start lights
+function H.olLaunch(spec)
+  local D = S.ol
+  H.olQa("launch " .. spec)
+  if D ~= nil and string.find(spec, ":host:", 1, true) then
+    D.lightsAt = H.now()
+    D.lightsOut = false
+  end
+end
+
+-- the Main Menu left: the page hears 0 now, unless it left for the Multiplayer screen (still "main" for the page)
+function H.olHide()
+  local D = S.ol
+  if D ~= nil and D.vis then
+    D.panel = false
+    if S.mp == nil then
+      D.vis = false
+      print("[ui] main 0")
+    end
+  end
+end
+
+-- other menus: a live challenge as one line in the title bar
+function H.olTicker(now)
+  if os.getenv("F1CE_ONLINE_IMAGE") then return end
+  local r = H.parseRooms()[1]
+  if r == nil or r.inRace or r.host == "" then return end
+  local u = H.uiState()
+  local host = string.upper(r.host)
+  if host == u.name then return end
+  local D = S.ol
+  if D.tickRaw ~= S.roomsRaw then
+    D.tickRaw = S.roomsRaw
+    local s = host .. " CHALLENGES YOU  -  " .. (r.kind == "gp" and "GRAND PRIX " or "FREE PRACTICE ")
+    s = s .. H.trackLabel(r.track) .. "  " .. r.players .. "/" .. r.max
+    D.tickTxt = s .. "  -  MAIN MENU TO JOIN"
+  end
+  local pulse = 0.5 + 0.5 * math.sin(now * 4.4)
+  local w = D.tick:width(D.tickTxt) / D.kx
+  if D.dotTex then
+    D.dot:colour(255, 255, 255, math.floor(255 * (0.35 + 0.65 * pulse)))
+    H.dQuad(D.dot, 640 - w / 2 - 18, 37, 11, 11, 0.5 / 64, 15.5 / 64, 0.5 / 128, 15.5 / 128)
+  end
+  H.dText(D.tick, D.tickTxt, 640, 50, D.C.white, 8, true)
+end
+
+-- the keyboard key beside each nav bar prompt. NavigationButtons keeps two prompts, mButtons.ok (Btn_Cross, or
+-- Btn_Circle when game.IsCircleSelect()) and mButtons.cancel (the other), each {text, position, offset, button}; the
+-- host's menu keys (host_web.cpp) are Cross = ENTER and Circle = ESC. The keycap (Btn_White_End | Mid | End mirrored,
+-- Tiny black capitals) goes after the glyph: right of OK's glyph (the prompt moves left by the keycap's width so it
+-- keeps its margin) and between CANCEL's glyph and its text (the text moves right).
+function H.olKeycaps(nb)
+  local D = S.ol
+  local bs = nb.mButtons
+  if D == nil or bs == nil then return end
+  local mobile = H.uiState().mobile
+  if D.circleOk == nil then
+    local ok, v = pcall(game.IsCircleSelect)
+    D.circleOk = ok and v == true
+  end
+  H.olCap(bs.ok, D.circleOk and "ESC" or "ENTER", 1, mobile)
+  H.olCap(bs.cancel, D.circleOk and "ENTER" or "ESC", 4, mobile)
+end
+
+function H.olCap(b, key, si, mobile)
+  local D = S.ol
+  if b == nil or type(b.position) ~= "table" then return end
+  local d = gDimensionDefs
+  local w = D.capW[key]
+  if w == nil then
+    w = D.tiny:width(key) / D.kx + 16
+    D.capW[key] = w
+  end
+  local ok = si == 1
+  if b.f1ceX0 == nil then b.f1ceX0, b.f1ceOff0 = b.position.x, b.offset or 0 end
+  local shift = (mobile or b.text == nil or not D.capEnd) and 0 or (w + 6) * D.kx
+  if ok then b.position.x = b.f1ceX0 - shift else b.offset = b.f1ceOff0 + shift end
+  if shift == 0 then return end
+  local gw, gh = d.buttonWidth / D.kx, d.buttonHeight / D.ky
+  local gx, gtop = b.position.x / D.kx, H.dYs(b.position.y + d.buttonHeight)
+  local h = gh * 0.74
+  local x, top = gx + gw + 6, gtop + (gh - h) / 2
+  local cw = h * 30 / 60
+  for i = si, si + 2 do D.cap[i]:colour(255, 255, 255, 255) end
+  H.dQuad(D.cap[si], x, top, cw, h, 34 / 64, 1, 2 / 64, 62 / 64)
+  -- the mirrored end lands a pixel right of where an unmirrored one would: the flat middle runs under it
+  H.dQuad(D.cap[si + 1], x + cw, top, w - 2 * cw + 2, h, 0.25, 0.75, 2 / 64, 62 / 64)
+  H.dQuad(D.cap[si + 2], x + w - cw, top, cw, h, 1, 34 / 64, 2 / 64, 62 / 64)
+  H.dText(D.tiny, key, x + 8, top + h / 2 + 0.53 * D.tiny:height(gFonts.LetterAUniCode) / D.ky, D.C.ink, 8, false)
+end
+
 function H.hookMainMenuSelect(menu)
   local env = (menu ~= nil and type(menu.customActivate) == "function" and getfenv(menu.customActivate)) or _G
   if env == nil or type(env.onSelect) ~= "function" or Q.mpPatched == tostring(env.onSelect) then
@@ -1307,6 +2010,9 @@ function H.hookMainMenuSelect(menu)
     end
     if a == 1 and menu ~= nil and menu.getCurrentMenuItem ~= nil then
       local ok, idx = pcall(function() return menu:getCurrentMenuItem() end)
+      if ok and H.fbSelect(menu, idx) then
+        return
+      end
       if ok and idx == 2 and menu.mMenuOutcomeItems ~= nil and menu.mMenuOutcomeItems[idx] == "MultiPlayer" then
         if menu.mOutcomeSent == false and graph.is_top() then
           pcall(H.mpOpen, menu)
@@ -1332,6 +2038,9 @@ function H.outcomeSent(name)
   if H.qa and S.lastOutcome ~= name then
     S.lastOutcome = name
     print("[qa] outcome " .. tostring(name) .. " mode " .. tostring(game.gamemode()))
+  end
+  if name == "DoStartScreen" then
+    os.getenv("F1CE_BOOT_TURBO_END")
   end
   if name == "LeaveGarage" then
     os.getenv("F1CE_RACE_HANDOFF_END")
@@ -1517,11 +2226,19 @@ void shorten_loading_fade() {
 // opens), 2.5 to 2.8 s of nothing to wait for. From START RACE until the track's first file opens the game clock the
 // guest reads (sys_time_get_system_time) runs F1CE_HANDOFF_SPEED times faster (default 6), so those screens end sooner
 // with the same fades, and it stays continuous: the offset gained is kept, never taken back.
+//
+// F1CE_BOOT_TURBO=<n> (default 4, 1 = off): the EBOOT's boot, from the first vblank until the start screen
+// (DoStartScreen), takes no input; after the front end's loading thread ends it waits ~0.55 s on time-based fades. In
+// that window the guest clock runs n times as fast (M4, x4: DoStartScreen 3.20 -> 3.00 s). Closed by DoStartScreen, by
+// any menu activation (input from there on runs at 1x: the 297b251 pad-macro lesson), or by its real-time cap.
+// ONLINE.BIN keeps its own boot window (hle_online_qa.cpp). Vblanks stay at 59.94 Hz: dividing them as well (240 fps
+// loading screen) took CPU from the loader and moved DoStartScreen later, 3.20 -> 3.43 s.
+//
+// The guest clock is piecewise linear: guest(us) = us + off + (speed - 1) * (us - anchor). Opening or closing a
+// window re-anchors at that instant with the new speed (the larger of the open windows'), so it never jumps back.
 namespace {
-std::atomic<bool> g_handoff{false};
-std::atomic<u64> g_handoff_start{0}, g_handoff_off{0};   // real us of the signal; offset (us) gained before it
-std::atomic<u64> g_race_outcome{0};                       // real us of the race outcome, until its track file opens
-constexpr u64 kHandoffCapUs = 5000000;                    // real time: covers multi-menu auto-practice & online boot chains
+constexpr u64 kHandoffCapUs = 5000000;   // real time: covers multi-menu auto-practice & online boot chains
+constexpr u64 kTurboCapUs = 6000000;     // real time: the boot to the start screen is ~3 s on a cold desktop
 double handoff_speed() {
     static const double v = [] {
         const char* e = getenv("F1CE_HANDOFF_SPEED");
@@ -1530,28 +2247,108 @@ double handoff_speed() {
     }();
     return v;
 }
+u32 turbo_div() {
+    static const u32 v = [] {
+        const char* e = getenv("F1CE_BOOT_TURBO");
+        const int x = e ? atoi(e) : 4;
+        return (u32)std::clamp(x, 1, 8);
+    }();
+    return v;
+}
+std::mutex g_clock_mtx;
+std::atomic<bool> g_clock_window{false};       // any window open: frontend_clock_us takes the lock
+std::atomic<u64> g_clock_off{0};               // guest - real at the anchor (us gained so far)
+std::atomic<u64> g_race_outcome{0};            // real us of the race outcome, until its track file opens
+std::atomic<bool> g_turbo{false};
+std::atomic<u64> g_turbo_until{0};             // real us of the turbo window's cap
+u64 g_anchor = 0;                              // real us of the last re-anchor (under g_clock_mtx)
+double g_speed = 1.0;
+bool g_handoff = false;
+u64 g_handoff_start = 0, g_turbo_start = 0;
+
+// (under g_clock_mtx) bank the time gained since the anchor and continue at the open windows' speed from t
+void reanchor(u64 t) {
+    const u64 w = t > g_anchor ? t - g_anchor : 0;
+    g_clock_off.store(g_clock_off.load(std::memory_order_relaxed) + (u64)((g_speed - 1.0) * w), std::memory_order_relaxed);
+    g_anchor = t;
+    const bool turbo = g_turbo.load(std::memory_order_relaxed);
+    g_speed = std::max(g_handoff ? handoff_speed() : 1.0, turbo ? (double)turbo_div() : 1.0);
+    g_clock_window.store(g_handoff || turbo, std::memory_order_release);
+}
+void close_handoff(u64 t, const char* why) {
+    reanchor(t);
+    g_handoff = false;
+    reanchor(t);
+    LOG_I("frontend: race start fast clock closed %s after %.2f s", why, (t - g_handoff_start) / 1e6);
+}
+void close_turbo(u64 t, const char* why) {
+    reanchor(t);
+    g_turbo.store(false, std::memory_order_relaxed);
+    reanchor(t);
+    printf("[perf] boot turbo x%u closed %s after %.2f s\n", turbo_div(), why, (t - g_turbo_start) / 1e6);
+}
+// (under g_clock_mtx) windows whose cap passed by `now` close at their cap instant, earliest first
+void settle_caps(u64 now) {
+    for (;;) {
+        // ONLINE.BIN: a cold or loaded boot crosses 5 s before unityLocalHome and lost 6x mid-login; its window is
+        // closed by page (every lobby / DME page in online_wad_probe), the cap only guards a stuck boot
+        const u64 cap = g_online_image ? 15'000'000ull : kHandoffCapUs;
+        const u64 h = g_handoff ? g_handoff_start + cap : ~0ull;
+        const u64 v = g_turbo.load(std::memory_order_relaxed) ? g_turbo_until.load(std::memory_order_relaxed) : ~0ull;
+        const u64 t = std::min(h, v);
+        if (t > now) return;
+        if (t == h) close_handoff(t, "by its time cap");
+        else close_turbo(t, "by its time cap");
+    }
+}
 }  // namespace
 
-static std::mutex g_clock_mtx;
-
 u64 frontend_clock_us(u64 us) {
-    if (!g_handoff.load(std::memory_order_acquire))
-        return us + g_handoff_off.load(std::memory_order_relaxed);
+    if (!g_clock_window.load(std::memory_order_acquire)) return us + g_clock_off.load(std::memory_order_relaxed);
     std::lock_guard lk(g_clock_mtx);
-    if (!g_handoff.load(std::memory_order_relaxed))
-        return us + g_handoff_off.load(std::memory_order_relaxed);
-    const u64 t0 = g_handoff_start.load(std::memory_order_relaxed);
-    const u64 base = g_handoff_off.load(std::memory_order_relaxed);
-    const u64 w = us > t0 ? us - t0 : 0;
-    if (w >= kHandoffCapUs) {
-        // the window ran its whole length (no track file opened): update offset BEFORE clearing g_handoff under lock
-        const u64 next_off = base + (u64)((handoff_speed() - 1.0) * kHandoffCapUs);
-        g_handoff_off.store(next_off, std::memory_order_relaxed);
-        g_handoff.store(false, std::memory_order_release);
-        LOG_I("frontend: race start fast clock closed by its time cap");
-        return us + next_off;
-    }
-    return us + base + (u64)((handoff_speed() - 1.0) * w);
+    settle_caps(us);
+    const u64 w = us > g_anchor ? us - g_anchor : 0;
+    return us + g_clock_off.load(std::memory_order_relaxed) + (u64)((g_speed - 1.0) * w);
+}
+
+// hle_gcm.cpp: the EBOOT's first vblank opens the boot turbo window (once per process)
+void frontend_turbo_begin() {
+    static bool once = false;   // (vblank_thread starts once per process)
+    if (once || g_online_image || turbo_div() <= 1) return;
+    once = true;
+    std::lock_guard lk(g_clock_mtx);
+    const u64 now = time_usec();
+    reanchor(now);
+    g_turbo_start = now;
+    g_turbo_until.store(now + kTurboCapUs, std::memory_order_relaxed);
+    g_turbo.store(true, std::memory_order_release);
+    reanchor(now);
+    printf("[perf] boot turbo: guest clock x%u until the start screen\n", turbo_div());
+}
+
+// the page's curtain lifted (host_web.cpp f1ce_boot_visible): the player sees the game, so the boot clock closes
+// (hle_gcm.cpp vblank_thread). The shader prelink (and the pipeline warm-up after it) starts here since 2026-12-18
+// (rsx_gl.cpp prelink_step: on D3D11 it held the first picture 10-80 s); an earlier deferral had made the race start's
+// 289 texture uploads take 1.2-2.6 s, not seen again (quick race 29.7 fps, no stall over 0.5 s, M4).
+std::atomic<bool> g_boot_visible{false};
+extern std::atomic<int> g_async_render_active;   // core.cpp
+
+// the boot turbo is open and no loading screen renders (AsyncRender): vblanks may run fast (hle_gcm.cpp), the guest's
+// timed sleeps shrink (lv2.cpp timer_usleep) and the page gets at most 30 presents per second (host_web.cpp gl_swap)
+bool frontend_turbo_fast() {
+    return g_turbo.load(std::memory_order_acquire) && !g_boot_visible.load(std::memory_order_relaxed) &&
+           g_async_render_active.load(std::memory_order_relaxed) == 0 &&
+           time_usec() < g_turbo_until.load(std::memory_order_relaxed);
+}
+u32 frontend_turbo_div() { return turbo_div(); }
+
+// DoStartScreen or a menu activation: the boot reached something the player can answer
+void frontend_turbo_end(const char* why) {
+    if (!g_turbo.load(std::memory_order_acquire)) return;
+    std::lock_guard lk(g_clock_mtx);
+    const u64 now = time_usec();
+    settle_caps(now);
+    if (g_turbo.load(std::memory_order_relaxed)) close_turbo(now, why);
 }
 
 void frontend_handoff_begin() {
@@ -1559,9 +2356,13 @@ void frontend_handoff_begin() {
     g_race_outcome.compare_exchange_strong(none, time_usec());
     if (handoff_speed() <= 1.0) return;
     std::lock_guard lk(g_clock_mtx);
-    if (g_handoff.load(std::memory_order_relaxed)) return;
-    g_handoff_start.store(time_usec(), std::memory_order_relaxed);
-    g_handoff.store(true, std::memory_order_release);
+    const u64 now = time_usec();
+    settle_caps(now);
+    if (g_handoff) return;
+    reanchor(now);
+    g_handoff = true;
+    g_handoff_start = now;
+    reanchor(now);
     LOG_I("frontend: race start fast clock x%.1f", handoff_speed());
 }
 
@@ -1569,14 +2370,9 @@ void frontend_handoff_begin() {
 void frontend_handoff_end() {
     g_race_outcome.store(0);
     std::lock_guard lk(g_clock_mtx);
-    if (!g_handoff.load(std::memory_order_relaxed)) return;
-    const u64 t0 = g_handoff_start.load(std::memory_order_relaxed);
-    const u64 base = g_handoff_off.load(std::memory_order_relaxed);
     const u64 now = time_usec();
-    const u64 w = std::min<u64>(now > t0 ? now - t0 : 0, kHandoffCapUs);
-    g_handoff_off.store(base + (u64)((handoff_speed() - 1.0) * w), std::memory_order_relaxed);
-    g_handoff.store(false, std::memory_order_release);
-    LOG_I("frontend: race start fast clock closed by a menu after %.2f s", w / 1e6);
+    settle_caps(now);
+    if (g_handoff) close_handoff(now, "by a menu");
 }
 
 void frontend_file_opened(const std::string& path) {
@@ -1588,15 +2384,36 @@ void frontend_file_opened(const std::string& path) {
     else
         printf("[perf] race start: track file open, no race outcome before it\n");
     std::lock_guard lk(g_clock_mtx);
-    if (!g_handoff.load(std::memory_order_relaxed)) return;
-    const u64 t0 = g_handoff_start.load(std::memory_order_relaxed);
-    const u64 base = g_handoff_off.load(std::memory_order_relaxed);
     const u64 now = time_usec();
-    const u64 w = std::min<u64>(now > t0 ? now - t0 : 0, kHandoffCapUs);
-    g_handoff_off.store(base + (u64)((handoff_speed() - 1.0) * w), std::memory_order_relaxed);
-    g_handoff.store(false, std::memory_order_release);
-    LOG_I("frontend: race start fast clock closed at the track file after %.2f s (+%.2f s of game clock)",
-          w / 1e6, (handoff_speed() - 1.0) * w / 1e6);
+    settle_caps(now);
+    if (g_handoff) close_handoff(now, "at the track file");
+}
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+bool player_driving();   // hle_mfd.cpp
+// pre_web.js: the periodic IndexedDB store of the saves waits while the player drives (a plain atomic read, safe from the
+// page's main thread)
+extern "C" EMSCRIPTEN_KEEPALIVE int f1ce_player_driving() { return player_driving() ? 1 : 0; }
+#endif
+
+// Full collections of a lua_State (1 MiB pool) by growth, not by level: a fixed "live >= 560 KB" fired two full GCs
+// on every script once the menus' live set sat above it (351 at boot). Now a full GC runs when the heap grew 256 KB
+// past the last one's result, between 560 KB (the old bar) and 768 KB (keeps 256 KB of the pool free for a load).
+static void lua_gc_if_grown(PPUContext& c, u32 L, u64 kb) {
+    thread_local u32 marks_L[8];
+    thread_local u64 marks_kb[8];
+    thread_local unsigned marks_n;
+    unsigned i = 0;
+    while (i < marks_n && marks_L[i] != L) i++;
+    if (i == marks_n) {
+        i = marks_n < 8 ? marks_n++ : 7;
+        marks_L[i] = L;
+        marks_kb[i] = 560;
+    }
+    if (kb < marks_kb[i]) return;
+    call_code(c, kLuaGC, {L, 2, 0});
+    marks_kb[i] = std::clamp<u64>(call_code(c, kLuaGC, {L, 3, 0}) + 256, 560, 768);
 }
 
 // probe at 0x7534C: lua_load of a script returned (r3 status, r26 run it, r27 = lua_State)
@@ -1613,8 +2430,8 @@ void lua_script_loaded(PPUContext& c) {
         if (status == 4) {
             LOG_E("frontend: lua_load OOM on %s (lua_gc=%llu KB)", chunk_name(c).c_str(), (unsigned long long)kb);
             call_code(c, kLuaGC, {L, 2, 0});
-        } else if (status == 0 && kb >= 560) {
-            call_code(c, kLuaGC, {L, 2, 0});
+        } else if (status == 0) {
+            lua_gc_if_grown(c, L, kb);
         }
     }
 }
@@ -1653,7 +2470,7 @@ void lua_script_ran(PPUContext& c) {
             st = run_probe(probe_res);
         }
         if (st == 0 && probe_res == "ok") {
-            if (call_code(c, kLuaGC, {L, 3, 0}) >= 480) call_code(c, kLuaGC, {L, 2, 0});
+            lua_gc_if_grown(c, L, call_code(c, kLuaGC, {L, 3, 0}));
             return;
         }
         if (call_code(c, kLuaGC, {L, 3, 0}) >= 384) call_code(c, kLuaGC, {L, 2, 0});
@@ -1721,6 +2538,30 @@ bool lua_os_exit_hook(PPUContext& c) {
     return true;
 }
 
+// load_persistant_dataB (0x24D9D0 -> 0x13C58) calls 0x12908 with no arguments.
+// It loads the eleven teams (0x123AC), wheels and cones. Keep the rest of B at boot.
+static bool cars_pending = false;
+bool boot_car_models_hook(PPUContext& c) {
+#ifdef __EMSCRIPTEN__   // (F1CE_BROWSER_DATA is defined for fs.cpp only, src/wasm/data.cmake: the hook never fired)
+    if ((u32)c.lr == 0x13CEC) {
+        fprintf(stderr, "[cars] deferred\n");
+        cars_pending = true;
+        return true;
+    }
+#endif
+    return false;
+}
+
+// run_game_mode (also called by career and season) just opened the loading screen,
+// or Garage.activate needs a 3D car for team/driver selection before any race.
+void load_car_models_probe(PPUContext& c) {
+    if (!cars_pending) return;
+    cars_pending = false;
+    fprintf(stderr, "[cars] begin\n");
+    call_code(c, 0x12908, {});
+    fprintf(stderr, "[cars] end\n");
+}
+
 // 0x5A8EF0 os.getenv (never called by the game's scripts): os.getenv("F1CE_SCENE3D") is true while the frame shown
 // is a 3D scene (garage, race, pause menus: >= 800 draws), where the patch keeps the button away;
 // os.getenv("F1CE_UNLOCK_ALL") is the launcher option
@@ -1748,9 +2589,10 @@ bool lua_os_getenv_hook(PPUContext& c) {
     } else if (name == "F1CE_UNLOCK_ALL") value = unlock_all;
     else if (name == "F1CE_RACE_HANDOFF") { frontend_handoff_begin(); value = true; }
     else if (name == "F1CE_RACE_HANDOFF_END") { frontend_handoff_end(); value = true; }
+    else if (name == "F1CE_BOOT_TURBO_END") { frontend_turbo_end("at the start screen"); value = true; }
+    else if (name == "F1CE_BOOT_TURBO_END_MENU") { frontend_turbo_end("by a menu"); value = true; }
     else if (name == "F1CE_KB_ON") { host::kb_set_typing(true); value = true; }
     else if (name == "F1CE_KB_OFF") { host::kb_set_typing(false); value = false; }
-    else if (name == "F1CE_OPEN_LOBBY") { host::open_lobby(); value = true; }
     else if (name == "F1CE_ROOMS_FETCH") { host::rooms_refresh(); value = true; }
     else if (name == "F1CE_ONLINE_WARM") { host::online_warm(); value = true; }
     else if (name == "F1CE_TRACK_WARM") { quick_race_warm_arm(); value = true; }
@@ -1772,6 +2614,25 @@ bool lua_os_getenv_hook(PPUContext& c) {
             run_lua(c, L, "xmove(\"F1CE_ROOMS_RAW\", \"" + esc + "\")", "rooms_sync");
         }
         value = true;
+    } else if (name == "F1CE_UI_SYNC") {
+        // the page's online-name state for the Main Menu dash, re-sent only when it changed (as F1CE_ROOMS_SYNC)
+        static u32 s_last_gen = 0;
+        static u32 s_last_L = 0;
+        const u32 gen = host::ui_gen();
+        if (gen != s_last_gen || L != s_last_L) {
+            s_last_gen = gen;
+            s_last_L = L;
+            std::string esc;
+            for (char ch : host::ui_data()) {
+                if (ch == '\\' || ch == '"') { esc += '\\'; esc += ch; }
+                else if (ch == '\n') esc += "\\n";
+                else if (ch != '\r') esc += ch;
+            }
+            run_lua(c, L, "xmove(\"F1CE_UI_RAW\", \"" + esc + "\")", "ui_sync");
+        }
+        value = true;
+    } else if (name == "F1CE_ONLINE_IMAGE") {
+        value = g_online_image;
     } else if (name == "F1CE_PRACTICE_LAUNCH") {
         const int cal = host::take_practice_launch_cal();
         if (cal != 0) {
@@ -1832,8 +2693,15 @@ bool lua_os_getenv_hook(PPUContext& c) {
 
 // 0x5A566C print
 bool lua_print_hook(PPUContext& c) {
-    if (!g_print && !g_log && !g_auto_mode) return false;
     const u32 L = (u32)c.r[3];
+    // "[ui] " lines are the Main Menu dash's messages to the page (index.html watch): always on, the rest on request
+    if (!g_print && !g_log && !g_auto_mode) {
+        const u32 s = (u32)call_code(c, kLuaToString, {L, 1});
+        if (!s || gstr(s, 5) != "[ui] ") return false;
+        fprintf(stderr, "%s\n", gstr(s, 256).c_str());
+        c.r[3] = 0;
+        return true;
+    }
     const int n = (int)(s32)call_code(c, kLuaGetTop, {L});
     std::string line;
     for (int i = 1; i <= n; i++) {
@@ -1842,7 +2710,7 @@ bool lua_print_hook(PPUContext& c) {
         line += s ? gstr(s, 2048) : "?";
     }
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
-    if (line.rfind("[qa] ", 0) == 0) fprintf(stderr, "%s\n", line.c_str());   // tools/qa.mjs
+    if (line.rfind("[qa] ", 0) == 0 || line.rfind("[ui] ", 0) == 0) fprintf(stderr, "%s\n", line.c_str());   // tools/qa.mjs, index.html
     else if (g_print) LOG_I("lua: %s", line.c_str());
     c.r[3] = 0;
     return true;

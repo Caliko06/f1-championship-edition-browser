@@ -24,8 +24,8 @@ This document is the current system map for FCE in the browser. For the original
 
 ## 2. Guest Memory & Threading
 
-- **Flat 4 GiB identity-mapped WASM linear memory:** Linked with `-sGLOBAL_BASE=1073741824` (1 GiB) and `-sINITIAL_MEMORY=4294901760` (4 GiB - 64 KiB) so guest 32-bit addresses map directly (`gmem(ea) = (u8*)ea`) with zero software address translation on hot loads/stores.
-- **Host/guest boundary guards:** Because the C++ host heap lives inside the same 4 GiB linear memory above guest ranges, guest-controlled write paths validate `mem::writable` / `guest_write_ok` (see [`docs/re/host_memory_boundary.md`](re/host_memory_boundary.md)).
+- **Flat 1200 MiB identity-mapped WASM linear memory:** Linked with `-sGLOBAL_BASE=855638016` (816 MiB) and `-sINITIAL_MEMORY=1258291200` (1200 MiB) so guest 32-bit addresses map directly (`gmem(ea) = (u8*)ea`) with zero software address translation on hot loads/stores.
+- **Host/guest boundary guards:** Because the C++ host heap lives inside the same 1200 MiB linear memory above guest ranges (`0x33000000..0x4B000000`), guest-controlled write paths validate `mem::writable` / `guest_write_ok` (see [`docs/re/host_memory_boundary.md`](re/host_memory_boundary.md)).
 - **Emscripten pthreads:** PS3 LV2 PPU threads and SPURS SPU task workers run on real Web Workers backed by `SharedArrayBuffer`. Therefore, every server **must** send:
   - `Cross-Origin-Opener-Policy: same-origin`
   - `Cross-Origin-Embedder-Policy: require-corp`
@@ -96,7 +96,7 @@ Run `make e2e` for the full browser end-to-end suite (contracts + 2-client Free 
 
 | Document | Topic |
 |---|---|
-| [`docs/re/host_memory_boundary.md`](re/host_memory_boundary.md) | 4 GiB linear memory map and guest write guards |
+| [`docs/re/host_memory_boundary.md`](re/host_memory_boundary.md) | 1200 MiB linear memory map and guest write guards |
 | [`docs/re/data.md`](re/data.md) | Disc manifest profiles, HTTP Range streaming, per-track transfer profiles |
 | [`docs/re/online_e2e_map.md`](re/online_e2e_map.md) | Multiplayer Free Practice & Grand Prix Online internals + falsified approaches |
 | [`docs/re/frontend.md`](re/frontend.md) | Lua menu scripts, profile manager, save data layout, loading screen pacing |

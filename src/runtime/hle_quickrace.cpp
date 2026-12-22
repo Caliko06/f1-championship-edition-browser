@@ -166,7 +166,7 @@ void quick_race_overrides(u32 digital1, u32 lx, u32 ly) {
         return;
     }
     u32 s = ld32(kSettingsPtr);
-    if (s < 0x30000000 || s > 0x40000000 - 0x6B00 || ld32(s + 0x14) >= 18) return;   // not created yet
+    if (s < mem::USER_BASE || s > mem::USER_BASE + mem::USER_SIZE - 0x6B00 || ld32(s + 0x14) >= 18) return;   // not created yet
     static Kept<u32> track, distance, fields[std::size(kFields)];
     static Kept<std::string> driver;
     if (c.track >= 0 && track.keep(ld32(s + 0x14), (u32)c.track, "circuit")) st32(s + 0x14, (u32)c.track);
@@ -209,7 +209,7 @@ void quick_race_warm_arm() {   // every Main Menu: the guess goes again (the pag
 void quick_race_track_hint() {
     if (!g_warm_armed) return;
     const u32 s = ld32(kSettingsPtr);
-    const int t = s >= 0x30000000 && s < 0x40000000 && ld32(s + 0x14) < 18 ? (int)ld32(s + 0x14) : -1;
+    const int t = s >= mem::USER_BASE && s < mem::USER_BASE + mem::USER_SIZE && ld32(s + 0x14) < 18 ? (int)ld32(s + 0x14) : -1;
     if (g_warm_sent.exchange(t) == t) return;
     host::track_warm(t >= 0 ? kTracks[t] : "");
 }

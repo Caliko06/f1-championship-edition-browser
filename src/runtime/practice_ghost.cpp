@@ -1793,13 +1793,6 @@ extern "C" PG_KEEPALIVE int f1ce_practice_local_pose8(float* out8) {
     return 1;
 }
 
-extern "C" PG_KEEPALIVE int f1ce_practice_local_pose(float* out6) {
-    float p[8];
-    if (!out6 || !f1ce_practice_local_pose8(p)) return 0;
-    std::memcpy(out6, p, 6 * sizeof(float));
-    return 1;
-}
-
 namespace {
 void push_snap(int id, double sender_t, double now, float x, float y, float z, float yaw, float pitch, float roll,
                float speed);

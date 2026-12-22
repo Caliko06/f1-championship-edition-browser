@@ -1,0 +1,125 @@
+<!doctype html><meta charset="utf-8"><canvas id="c" width="1920" height="1080"></canvas>
+<script>
+// GPU-process throughput of three ways to issue the same N draws (each its own mesh and constants), WebGL2 + ANGLE.
+// vao:   per draw bindVertexArray (own buffers, 3 float4 attributes) + 2 bindBufferRange + uniform4fv + drawElements
+// pull:  one VAO; attributes texelFetch'd from RGBA32F arena textures at a per-draw base; per draw 2 bindBufferRange + uniform4fv(fc) + uniform1i(base) + drawElements
+// multi: pull + glMultiDrawElementsWEBGL per run of R draws; per-draw constants and bases indexed by gl_DrawID
+const N = +(new URLSearchParams(location.search).get('n') || 2500), V = 64, TRI = 32, R = +(new URLSearchParams(location.search).get('r') || 3);
+const gl = document.getElementById('c').getContext('webgl2', { antialias: true });
+const md = gl.getExtension('WEBGL_multi_draw');
+function prog(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(sh); gl.attachShader(p, sh); }
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw gl.getProgramInfoLog(p); return p;
+}
+const FS = `#version 300 es
+precision highp float; in vec4 v_c; uniform vec4 fc[4]; out vec4 o; void main(){ o = v_c * fc[0] + fc[1]; }`;
+const VS_VAO = `#version 300 es
+layout(std140) uniform VC_D { vec4 CD[16]; }; layout(std140) uniform VC_P { vec4 CP[16]; };
+in vec4 a0; in vec4 a1; in vec4 a2; out vec4 v_c;
+void main(){ gl_Position = vec4(a0.xy * CD[0].xy + CD[1].xy, 0.5, 1.0) + CP[0]*0.0; v_c = a1 + a2 * 0.1; }`;
+const VS_PULL = `#version 300 es
+layout(std140) uniform VC_D { vec4 CD[16]; }; layout(std140) uniform VC_P { vec4 CP[16]; };
+uniform highp sampler2D t0, t1, t2; uniform int u_base; out vec4 v_c;
+vec4 f(highp sampler2D t, int i){ return texelFetch(t, ivec2(i & 4095, i >> 12), 0); }
+void main(){ int i = u_base + gl_VertexID; vec4 a0 = f(t0,i), a1 = f(t1,i), a2 = f(t2,i);
+  gl_Position = vec4(a0.xy * CD[0].xy + CD[1].xy, 0.5, 1.0) + CP[0]*0.0; v_c = a1 + a2 * 0.1; }`;
+const VS_MULTI = `#version 300 es
+#extension GL_ANGLE_multi_draw : require
+layout(std140) uniform VC_D { vec4 CD[16 * 16]; }; layout(std140) uniform VC_P { vec4 CP[16]; };
+layout(std140) uniform DR { ivec4 dr[64]; };   // x = vertex base, y = D block, z = fc block
+uniform highp sampler2D t0, t1, t2; out vec4 v_c; flat out int v_fc;
+vec4 f(highp sampler2D t, int i){ return texelFetch(t, ivec2(i & 4095, i >> 12), 0); }
+void main(){ ivec4 d = dr[gl_DrawID]; int i = d.x + gl_VertexID; vec4 a0 = f(t0,i), a1 = f(t1,i), a2 = f(t2,i); int b = d.y * 16;
+  gl_Position = vec4(a0.xy * CD[b].xy + CD[b+1].xy, 0.5, 1.0) + CP[0]*0.0; v_c = a1 + a2 * 0.1; v_fc = d.z; }`;
+const FS_MULTI = `#version 300 es
+precision highp float; in vec4 v_c; flat in int v_fc; layout(std140) uniform FC { vec4 fcs[4 * 16]; }; out vec4 o;
+void main(){ o = v_c * fcs[v_fc * 4] + fcs[v_fc * 4 + 1]; }`;
+// meshes: N grids of V vertices, TRI triangles
+const verts = [[], [], []], idx = [];
+for (let d = 0; d < N; d++) {
+  const cx = (d % 50) / 25 - 1, cy = Math.floor(d / 50) % 50 / 25 - 1;
+  for (let k = 0; k < V; k++) { const a = k / V * 6.283; verts[0].push(cx + Math.cos(a) * 0.02, cy + Math.sin(a) * 0.02, 0, 1); verts[1].push(Math.random(), Math.random(), Math.random(), 1); verts[2].push(0.1, 0.2, 0.3, 0); }
+}
+for (let t = 0; t < TRI; t++) idx.push(0, (t + 1) % V, (t + 2) % V);
+const idxU16 = new Uint16Array(idx);
+// ---- vao mode: per mesh its own 3 buffers and VAO, shared index buffer
+const pV = prog(VS_VAO, FS), vaos = [];
+const ibo = gl.createBuffer();
+for (let d = 0; d < N; d++) {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  for (let a = 0; a < 3; a++) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts[a].slice(d * V * 4, (d + 1) * V * 4)), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(pV, 'a' + a); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 16, 0); }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); if (d == 0) gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxU16, gl.STATIC_DRAW);
+  vaos.push(vao);
+}
+// ---- pull: arena textures
+function arena(a) { const rows = Math.ceil(N * V / 4096), t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 4096, rows);
+  const data = new Float32Array(4096 * rows * 4); data.set(verts[a]); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4096, rows, gl.RGBA, gl.FLOAT, data); return t; }
+const tex = [arena(0), arena(1), arena(2)];
+const pullVao = gl.createVertexArray(); gl.bindVertexArray(pullVao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+const pP = prog(VS_PULL, FS), pM = md ? prog(VS_MULTI, FS_MULTI) : null;
+// constants: per draw a 256 B D block; P shared
+const ubo = gl.createBuffer(), D = new Float32Array(N * 64);
+for (let d = 0; d < N; d++) { D[d * 64] = 1; D[d * 64 + 1] = 1; D[d * 64 + 4] = Math.random() * 0.01; }
+gl.bindBuffer(gl.UNIFORM_BUFFER, ubo); gl.bufferData(gl.UNIFORM_BUFFER, D.byteLength + 4096, gl.DYNAMIC_DRAW);
+const pubo = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, pubo); gl.bufferData(gl.UNIFORM_BUFFER, 256, gl.DYNAMIC_DRAW);
+const drubo = gl.createBuffer(), fcubo = gl.createBuffer();
+for (const p of [pV, pP, pM].filter(Boolean)) { gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, 'VC_D'), 0); gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, 'VC_P'), 1); }
+if (pM) { gl.uniformBlockBinding(pM, gl.getUniformBlockIndex(pM, 'DR'), 2); gl.uniformBlockBinding(pM, gl.getUniformBlockIndex(pM, 'FC'), 3); }
+for (const p of [pP, pM].filter(Boolean)) { gl.useProgram(p); for (let a = 0; a < 3; a++) gl.uniform1i(gl.getUniformLocation(p, 't' + a), a); }
+const FS_MAT = (k) => `#version 300 es
+precision highp float; in vec4 v_c; uniform vec4 fc[4]; uniform sampler2D m; out vec4 o; void main(){ o = v_c * fc[0] + fc[1] + texture(m, v_c.xy) * ${(k + 1) / 100}; }`;
+const progs = [], mats = [];
+for (let k = 0; k < 8; k++) { const p = prog(VS_PULL, FS_MAT(k)); gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, 'VC_D'), 0); gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, 'VC_P'), 1);
+  gl.useProgram(p); for (let a = 0; a < 3; a++) gl.uniform1i(gl.getUniformLocation(p, 't' + a), a); gl.uniform1i(gl.getUniformLocation(p, 'm'), 3);
+  progs.push({ p, fc: gl.getUniformLocation(p, 'fc'), base: gl.getUniformLocation(p, 'u_base') });
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 64, 64); mats.push(t); }
+const fcV = gl.getUniformLocation(pV, 'fc'), fcP = gl.getUniformLocation(pP, 'fc'), baseP = gl.getUniformLocation(pP, 'u_base');
+const FC = new Float32Array(16); FC[0] = FC[1] = FC[2] = FC[3] = 1;
+// per-run tables for multi
+const runs = Math.ceil(N / R), DR = new Int32Array(runs * 64 * 4), FCS = new Float32Array(64 * 16);
+for (let k = 0; k < 64; k++) { FCS[k * 16] = FCS[k * 16 + 1] = FCS[k * 16 + 2] = FCS[k * 16 + 3] = 1; }
+gl.bindBuffer(gl.UNIFORM_BUFFER, drubo); gl.bufferData(gl.UNIFORM_BUFFER, 1024 * 1024, gl.DYNAMIC_DRAW);
+gl.bindBuffer(gl.UNIFORM_BUFFER, fcubo); gl.bufferData(gl.UNIFORM_BUFFER, FCS, gl.DYNAMIC_DRAW);
+const counts = new Int32Array(64).fill(TRI * 3), offs = new Int32Array(64).fill(0);
+function frame(mode) {
+  gl.viewport(0, 0, 1920, 1080); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.bindBuffer(gl.UNIFORM_BUFFER, ubo); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, D);   // the frame's constants, one upload
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, pubo);
+  if (mode === 'vao') {
+    gl.useProgram(pV);
+    for (let d = 0; d < N; d++) { gl.bindVertexArray(vaos[d]); gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, ubo, d * 256, 256); gl.uniform4fv(fcV, FC); gl.drawElements(gl.TRIANGLES, TRI * 3, gl.UNSIGNED_SHORT, 0); }
+  } else if (mode === 'pull') {
+    gl.useProgram(pP); gl.bindVertexArray(pullVao); for (let a = 0; a < 3; a++) { gl.activeTexture(gl.TEXTURE0 + a); gl.bindTexture(gl.TEXTURE_2D, tex[a]); }
+    for (let d = 0; d < N; d++) { gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, ubo, d * 256, 256); gl.uniform4fv(fcP, FC); gl.uniform1i(baseP, d * V); gl.drawElements(gl.TRIANGLES, TRI * 3, gl.UNSIGNED_SHORT, 0); }
+  } else if (mode.startsWith('state')) {   // pull with K programs x K textures x 2 blend states cycled per draw (state1 = sorted)
+    const K = +mode.slice(5) || 8; gl.bindVertexArray(pullVao); for (let a = 0; a < 3; a++) { gl.activeTexture(gl.TEXTURE0 + a); gl.bindTexture(gl.TEXTURE_2D, tex[a]); }
+    gl.activeTexture(gl.TEXTURE3);
+    for (let d = 0; d < N; d++) { const k = K > 1 ? d % K : 0; const p = progs[k]; gl.useProgram(p.p); gl.bindTexture(gl.TEXTURE_2D, mats[k]);
+      if (k & 1) gl.enable(gl.BLEND); else gl.disable(gl.BLEND); gl.depthFunc(k & 2 ? gl.LEQUAL : gl.LESS);
+      gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, ubo, d * 256, 256); gl.uniform4fv(p.fc, FC); gl.uniform1i(p.base, d * V); gl.drawElements(gl.TRIANGLES, TRI * 3, gl.UNSIGNED_SHORT, 0); }
+    gl.disable(gl.BLEND);
+  } else {
+    gl.useProgram(pM); gl.bindVertexArray(pullVao); for (let a = 0; a < 3; a++) { gl.activeTexture(gl.TEXTURE0 + a); gl.bindTexture(gl.TEXTURE_2D, tex[a]); }
+    for (let r = 0; r < runs; r++) { const d0 = r * R, n = Math.min(R, N - d0); for (let k = 0; k < n; k++) { DR[r * 256 + k * 4] = (d0 + k) * V; DR[r * 256 + k * 4 + 1] = k; DR[r * 256 + k * 4 + 2] = 0; } }
+    gl.bindBuffer(gl.UNIFORM_BUFFER, drubo); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, DR);
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 3, fcubo);
+    for (let r = 0; r < runs; r++) { const d0 = r * R, n = Math.min(R, N - d0);
+      gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, ubo, d0 * 256, 16 * 256); gl.bindBufferRange(gl.UNIFORM_BUFFER, 2, drubo, r * 1024, 1024);
+      md.multiDrawElementsWEBGL(gl.TRIANGLES, counts, 0, gl.UNSIGNED_SHORT, offs, 0, n); }
+  }
+}
+const px = new Uint8Array(4);
+async function run(mode, ms) {
+  frame(mode); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const t0 = performance.now(); let n = 0, js = 0;
+  while (performance.now() - t0 < ms) { const a = performance.now(); frame(mode); gl.flush(); js += performance.now() - a; n++; if (n % 4 == 0) { gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); await new Promise(r => setTimeout(r, 0)); } }
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const dt = performance.now() - t0;
+  return { mode, frames_per_s: +(n / dt * 1000).toFixed(1), ms_per_frame: +(dt / n).toFixed(2), js_ms_per_frame: +(js / n).toFixed(2), err: gl.getError() };
+}
+window.bench = async () => { const out = [];
+  for (const m of (new URLSearchParams(location.search).get('modes') || 'vao,pull,multi,vao,pull,multi').split(',')) { if (m === 'multi' && !md) continue; out.push(await run(m, 2500)); }
+  return { N, R, multi_draw: !!md, renderer: gl.getParameter(gl.RENDERER), out }; };
+</script>

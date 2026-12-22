@@ -14,7 +14,7 @@ export const CHILL_TRACKS = [
 ];
 
 export const DEFAULT_ROTATION_MS = 10 * 60 * 1000;
-export const POSE_BURST = 30, POSE_RATE_PER_SEC = 25, POSE_CACHE_TTL_MS = 5_000;
+export const POSE_BURST = 30, POSE_RATE_PER_SEC = 25, POSE_CACHE_TTL_MS = 5_000, PRACTICE_MAX = 16, POSE_MAX_BYTES = 2048;
 
 const dec = new TextDecoder();
 const sanitizeName = (s) => (typeof s === "string" ? s.trim().slice(0, 32) : "");
@@ -106,6 +106,7 @@ export class PracticeCore {
       this.timer = null;
       this.rotate();
     }, this.durationMs);
+    this.timer?.unref?.();
   }
 
   stopClock() {
@@ -117,6 +118,10 @@ export class PracticeCore {
   }
 
   connect(send, close, { name = "" } = {}) {
+    if (this.players.size >= PRACTICE_MAX) {
+      try { close?.(); } catch (cerr) { this.log(`[practice] close failed for full room: ${cerr?.message || cerr}`); }
+      return { id: "", name: "", lap: 0, dead: true, send: () => false, close };
+    }
     const id = String(this.nextId++);
     const me = {
       id,
@@ -158,6 +163,14 @@ export class PracticeCore {
 
   message(me, raw) {
     if (me.dead || !this.players.has(me.id)) return false;
+    const rawLen = typeof raw === "string" ? raw.length : (raw?.byteLength ?? 0);
+    if (rawLen > POSE_MAX_BYTES) return true;
+    const now = this.now();
+    me.poseTokens = Math.min(this.poseBurst, me.poseTokens + ((now - me.poseTokensAt) * this.poseRatePerSec) / 1000);
+    me.poseTokensAt = now;
+    if (me.poseTokens < 1) return true;
+    me.poseTokens -= 1;
+
     let text = raw;
     if (typeof text !== "string") {
       if (text instanceof ArrayBuffer || ArrayBuffer.isView(text)) text = dec.decode(text);
@@ -166,12 +179,6 @@ export class PracticeCore {
     let msg;
     try { msg = JSON.parse(text); } catch { return true; }
     if (!msg || typeof msg !== "object" || msg.type !== "pose") return true;
-
-    const now = this.now();
-    me.poseTokens = Math.min(this.poseBurst, me.poseTokens + ((now - me.poseTokensAt) * this.poseRatePerSec) / 1000);
-    me.poseTokensAt = now;
-    if (me.poseTokens < 1) return true;
-    me.poseTokens -= 1;
 
     if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y) || !Number.isFinite(msg.z)) return true;
     const yaw = Number.isFinite(msg.yaw) ? msg.yaw : 0;

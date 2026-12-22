@@ -1,0 +1,33 @@
+{
+  "_doc": "Ratchet floors: measured baselines, never targets. A gate fails when a run regresses past its tolerance. Raise a baseline only from a real report of a clean build (build == HEAD, no +dirty) and cite it in source.",
+  "perf1080": {
+    "min_fps": 52,
+    "spikes": 10,
+    "worst_ms": 64,
+    "tolerance": { "min_fps_minus": 2, "spikes_plus": 0, "worst_ms_factor": 1.15 },
+    "source": "qa-out/perf1080-20261207-021748/run-1/result.json (2026-12-07, build stamp not logged; mean 58.9, p5 52)"
+  },
+  "e2e": {
+    "hostMeanFps": 37.1,
+    "joinMeanFps": 33.8,
+    "mean_fps_factor": 0.85,
+    "wasm_bytes": { "f1ce.wasm": 51683391, "f1ce_online.wasm": 52220517 },
+    "wasm_bytes_factor": 1.05,
+    "compile_ms_max": 2000,
+    "source": "qa-out/e2e-gate-run/report.json (2026-12-08T06:18Z, build=297b251555e5+dirty)"
+  },
+  "picture": {
+    "light_band": [0.62, 0.75],
+    "source": "qa-out/e2e-gate-run/report.json ratio 0.673 (1920x1080); tools/qa.mjs Melbourne 0.677, Canada 0.684, empty shadow maps 0.41"
+  },
+  "boot": {
+    "first_picture_s": 6.5,
+    "budget_s": 7.5,
+    "source": "first [perf] luma>5 at 6.5 s in qa-out/perf1080-20261207-021748/run-1/quickrace.log (7.8 s in e2e-gate-run/prac-c1.log); not yet measured by tools/boot_io_pace.mjs itself"
+  },
+  "mp_transitions": {
+    "load_countdown_ms_max": 1500,
+    "warm_compile_ms_max": 2000,
+    "source": "qa-out/e2e-gate-run/gp-host.log: CountingDownToLoad 24.5 s -> WaitForControllerToStartLoad 25.7 s (1.2 s); qa-out/mp-transitions/report.json warm compile 287/275 ms"
+  }
+}

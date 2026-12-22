@@ -2,13 +2,15 @@
 // read(state r3, dest r4, len r5) fills len bytes: one flag bit per token (set = 8-bit literal, clear = 13-bit offset and
 // 4-bit length into an 8 KiB ring, length + 3 bytes), the bits MSB first from a 4 KiB input buffer that it refills
 // through the stream's first virtual method. Recompiled, it ran byte by byte through the state struct and took 4.0 of
-// the 7.1 s from page to menu (CPU profile of the main guest thread, 2026-12-07); here the state lives in locals.
+// the 7.1 s from page to menu (CPU profile of the main guest thread, 2026-12-07); here the state lives in locals, the
+// flag bits come 32 at a time through a 64-bit buffer and the bytes go through host pointers.
 // The state struct: +20 stream, +24 bytes left in the entry, +32 ring position, +36 bit mask (0x80 = fetch a flag byte),
 // +40 flag byte, +44 copying, +48 bytes copied, +52 copy length - 1, +56 copy offset, +60 input position, +64 input left.
 // F1CE_LZSS=0 runs the recompiled code; F1CE_LZSS_HASH=1 prints a running hash of every call's state and output
 // (compare the lines of both to check this file against the game's code).
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "kernel.h"
 
@@ -58,6 +60,18 @@ bool lzss_run(PPUContext& c, const LzssSlots& k) {
     u32 inbuf = ld32(ld32(toc + k.inbuf)), ring = ld32(ld32(toc + k.ring));
     u64 ret_r3 = c.r[3];
     const u64 entry_lr = c.lr;
+    // len counts down as the game's s32 (a zero low word with a nonzero high word is 2^32 bytes)
+    u64 todo = (u32)len ? (u32)len : (1ull << 32);
+    HOST_GUARD(dest, (u32)todo);
+    u8* d = gmem(dest);
+    const u8* in = gmem(inbuf);
+    u8* R = gmem(ring);
+    HOST_GUARD(ring, 0x2000);
+    // Bits read ahead of the game's state: nb bits of bb, MSB first, from input bytes up to pos; fetched = bytes taken
+    // since the last sync. Only while mask == 0x80 (the game is between flag bytes); sync() folds it back.
+    u64 bb = 0;
+    int nb = 0;
+    u32 fetched = 0;
 
     auto store = [&] {
         st32(S + 32, ring_pos); st8(S + 36, mask); st32(S + 40, flags); st8(S + 44, copying); st32(S + 48, copied);
@@ -67,6 +81,20 @@ bool lzss_run(PPUContext& c, const LzssSlots& k) {
         ring_pos = ld32(S + 32); flags = ld32(S + 40); copied = ld32(S + 48); copy_len = ld32(S + 52);
         copy_off = ld32(S + 56); pos = ld32(S + 60); left = ld32(S + 64); mask = ld8(S + 36); copying = ld8(S + 44);
         inbuf = ld32(ld32(toc + k.inbuf)); ring = ld32(ld32(toc + k.ring));
+        in = gmem(inbuf);
+        R = gmem(ring);
+    };
+    // The game's state from the read-ahead: whole unread bytes go back to the buffer, the last byte taken is the flag
+    // byte and its unused low bits set the mask (none left = 0x80).
+    auto sync = [&] {
+        if (mask != 0x80) return;
+        pos -= (u32)(nb >> 3);
+        fetched -= (u32)(nb >> 3);
+        if (fetched) flags = in[pos - 1];
+        mask = (nb & 7) ? (u8)(1u << ((nb & 7) - 1)) : (u8)0x80;
+        bb = 0;
+        nb = 0;
+        fetched = 0;
     };
     // The input buffer is spent (position 0x1000): read min(0x1000, left) bytes to its end, through the game's frame.
     auto refill = [&] {
@@ -83,53 +111,98 @@ bool lzss_run(PPUContext& c, const LzssSlots& k) {
         pos = 0x1000 - (u32)n;
         left -= (u32)n;
     };
-    // n bits MSB first, as the game's bit loop takes them one at a time: mask 0x80 = fetch a byte, then use bit 7;
-    // mask m < 0x80 = bits log2(m)..0 of the flag byte are left.
+    // n <= 13 bits MSB first, as the game's bit loop takes them one at a time: mask 0x80 = fetch a byte, then use bit 7;
+    // mask m < 0x80 = bit (flags & m) != 0, then m >> 1 (0 = fetch); mask 0 = a 0 bit, then fetch.
     auto bits = [&](int n) -> u32 {
         u32 v = 0;
-        while (n) {
-            int avail;
+        while (mask != 0x80) {   // left in the game's own state (call entry, a refill): its step, one bit at a time
+            if (!n) return v;
             if (mask == 0) {
-                v <<= 1;   // the game's loop on a zero mask: a 0 bit, then a fresh byte
-                n--;
+                v <<= 1;
                 mask = 0x80;
-                continue;
-            }
-            if (mask != 0x80 && (mask & (mask - 1))) {   // not one bit: the game's own step, bit = any of them
-                v = (v << 1) | ((flags & mask) != 0);
-                n--;
-                mask = (mask >> 1) ? (u8)(mask >> 1) : (u8)0x80;
-                continue;
-            }
-            if (mask == 0x80) {
-                if ((s32)pos == 0x1000) refill();
-                flags = ld8(inbuf + pos);
-                pos++;
-                avail = 8;
             } else {
-                avail = 32 - __builtin_clz((u32)mask);   // mask = 1 << (avail - 1)
+                v = (v << 1) | ((flags & mask) != 0);
+                mask = (mask >> 1) ? (u8)(mask >> 1) : (u8)0x80;
             }
-            const int t = n < avail ? n : avail;
-            v = (v << t) | ((flags >> (avail - t)) & ((1u << t) - 1));
-            n -= t;
-            mask = avail - t ? (u8)(1u << (avail - t - 1)) : (u8)0x80;
+            n--;
         }
+        if (!n) return v;
+        if (nb < n) {
+            if (pos <= 0x1000 - 4) {
+                u32 w;
+                memcpy(&w, in + pos, 4);
+                bb |= (u64)__builtin_bswap32(w) << (32 - nb);
+                nb += 32;
+                pos += 4;
+                fetched += 4;
+            } else {
+                while (nb < n) {
+                    if (pos == 0x1000) {   // the game refills only with every bit of the flag byte used
+                        if (nb) {
+                            v = (v << nb) | (u32)(bb >> (64 - nb));
+                            n -= nb;
+                            bb = 0;
+                            nb = 0;
+                        }
+                        sync();
+                        refill();
+                        if (pos >= 0x1000) {   // truncated/0-byte EOF: pad remaining bits with 0 without reading in[0x1000]
+                            nb = n;
+                            break;
+                        }
+                    }
+                    bb |= (u64)in[pos] << (56 - nb);
+                    nb += 8;
+                    pos++;
+                    fetched++;
+                }
+            }
+        }
+        v = (v << n) | (u32)(bb >> (64 - n));
+        bb <<= n;
+        nb -= n;
         return v;
     };
     auto emit = [&](u8 b) {
-        st8(dest++, b);
-        st8(ring + ring_pos, b);
+        *d++ = b;
+        R[ring_pos] = b;
         ring_pos = (ring_pos + 1) & 0x1FFF;
-        len = (s64)(s32)(len - 1);
+        todo--;
     };
 
-    while (len != 0) {
-        if (copying) {
-            const u8 b = ld8(ring + ((copied + copy_off) & 0x1FFF));
-            emit(b);
-            copied++;
+    while (todo) {
+        if (copying) {   // the game emits one byte per pass, then checks copied against the length
+            do {
+                emit(R[(copied + copy_off) & 0x1FFF]);
+                copied++;
+            } while (todo && (s32)copy_len >= (s32)copied);
             copying = (s32)copy_len >= (s32)copied;
             continue;
+        }
+        if (mask == 0x80) {   // a whole token (at most 1 + 13 + 4 bits) straight from the read-ahead
+            if (nb < 18 && pos <= 0x1000 - 4) {
+                u32 w;
+                memcpy(&w, in + pos, 4);
+                bb |= (u64)__builtin_bswap32(w) << (32 - nb);
+                nb += 32;
+                pos += 4;
+                fetched += 4;
+            }
+            if (nb >= 18) {
+                if ((s64)bb < 0) {
+                    emit((u8)(bb >> 55));
+                    bb <<= 9;
+                    nb -= 9;
+                } else {
+                    copy_off = (u32)(bb >> 50) & 0x1FFF;
+                    copy_len = ((u32)(bb >> 46) & 0xF) + 2;
+                    bb <<= 18;
+                    nb -= 18;
+                    copied = 0;
+                    copying = 1;
+                }
+                continue;
+            }
         }
         if (bits(1)) {
             emit((u8)bits(8));
@@ -140,6 +213,7 @@ bool lzss_run(PPUContext& c, const LzssSlots& k) {
         copied = 0;
         copying = 1;
     }
+    sync();
     store();
     c.r[3] = ret_r3;
     c.lr = entry_lr;

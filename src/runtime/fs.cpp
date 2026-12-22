@@ -5,6 +5,8 @@
 #include "../wasm/data_index.h"
 #include "../wasm/data_range.h"
 #include <unordered_set>
+#include <condition_variable>
+#include <thread>
 #endif
 
 #include <cstdio>
@@ -30,6 +32,7 @@ struct File {
     u64 vpos = 0;
 #ifdef F1CE_BROWSER_DATA
     const wasm_data::Entry* disc = nullptr;
+    u32 lazy = 0;   // 1 + lazy bank id: reads return the placeholder (lazy_read)
 #endif
 };
 struct Dir {
@@ -112,8 +115,6 @@ void prefetch_entry_head(const wasm_data::Entry* e, u64 bytes) {
     }
 }
 
-bool g_online_image = false;   // online.wad opened: ONLINE.BIN is the running image
-
 // Whole small files by name, a byte range on the 4 MiB grid, the 2006 grid's engine banks: the pieces waves are made of.
 void prefetch_file(const std::string& guest, u64 max_size = 8 * 1024 * 1024) {
     const auto* e = wasm_data::lookup(fs_host_path(guest), g_game_dir);
@@ -125,7 +126,7 @@ void prefetch_grid(const wasm_data::Entry* e, u64 from, u64 to) {   // [from, to
     for (u64 pos = from; pos < std::min(to, e->size); pos += kChunk)
         wasm_data::prefetch_hint(e->url, e->size, pos, std::min(kChunk, e->size - pos));
 }
-void prefetch_engines() {   // the offline image opens only the 2006 grid's engines (13 dirs); the six classic cars on demand
+void prefetch_engines(bool wads = true) {   // the offline image opens only the 2006 grid's engines (13 dirs); the six classic cars on demand
     const auto* root = wasm_data::lookup(fs_host_path("/app_home/audio/grainengine"), g_game_dir);
     if (!root || !root->is_dir()) return;
     for (const char* side : {"_onboard", "_external"}) {   // the guest reads every onboard bank, then the externals
@@ -137,11 +138,135 @@ void prefetch_engines() {   // the offline image opens only the 2006 grid's engi
             const auto* dir_e = wasm_data::lookup(fs_host_path("/app_home/audio/grainengine/" + sub), g_game_dir);
             if (!dir_e || !dir_e->is_dir()) continue;
             for (const auto& [fn, fn_dir] : dir_e->children)
-                if (!fn_dir) prefetch_file("/app_home/audio/grainengine/" + sub + "/" + fn);
+                if (!fn_dir && (wads || fn.size() < 4 || fn.compare(fn.size() - 4, 4, ".wad") != 0))
+                    prefetch_file("/app_home/audio/grainengine/" + sub + "/" + fn);
         }
     }
 }
 
+std::atomic<bool> g_singlmov_pending{false};
+
+// Engine banks off the boot's critical path. Before the title the guest reads the 2006 grid's 13 grainengine banks
+// (18.2 MB of raw PCM) whole, in 8 KB reads, into one buffer per bank that keeps its address and its bytes until the race,
+// where the SPU first DMAs from it (zero-fill bench 2026-12-17: SHA-256 13/13 title -> race, first SPU GET after the
+// green light). Before the picture those reads return zeros and a 16-byte tag at kLazyTagAt instead of fetching; after
+// it a thread fetches every bank, finds the one buffer that holds its tag and is otherwise still the untouched
+// placeholder, and copies the real bytes in. A track open waits for that. F1CE_LAZY_BANKS=0 reads them at boot again.
+constexpr u64 kLazyTagAt = 0x62000;
+std::mutex g_lazy_mutex;
+std::condition_variable g_lazy_cv;
+std::vector<const wasm_data::Entry*> g_lazy_banks;   // by id; all guarded by g_lazy_mutex
+u32 g_lazy_open = 0;                                 // lazy fds the guest has not closed yet
+bool g_lazy_filling = false;
+
+bool lazy_banks_on() {
+    static const bool on = [] { const char* v = getenv("F1CE_LAZY_BANKS"); return !(v && atoi(v) == 0); }();
+    return on && !g_online_image;
+}
+bool is_lazy_bank(const std::string& low) {
+    if (low.rfind("/app_home/audio/grainengine/", 0) != 0 || low.size() < 4 || low.compare(low.size() - 4, 4, ".wad") != 0)
+        return false;
+    for (const char* classic : {"/alfa158_onboard/", "/fw06_onboard/", "/fw18_onboard/", "/ra272_onboard/", "/rs01_onboard/", "/t51_onboard/"})
+        if (low.find(classic) != std::string::npos) return false;
+    return true;
+}
+void lazy_tag(u32 id, u64 size, u8 out[16]) {
+    memcpy(out, "F1CELAZY", 8);
+    const u32 v[2] = {id, static_cast<u32>(size)};
+    memcpy(out + 8, v, 8);
+}
+void lazy_read(u32 id, const wasm_data::Entry* e, u64 pos, u8* dst, u64 n) {
+    memset(dst, 0, n);
+    u8 tag[16];
+    lazy_tag(id, e->size, tag);
+    const u64 a = std::max(pos, kLazyTagAt), b = std::min(pos + n, kLazyTagAt + 16);
+    if (a < b) memcpy(dst + (a - pos), tag + (a - kLazyTagAt), b - a);
+}
+bool all_zero(const u8* p, u64 n) {
+    for (; n && (reinterpret_cast<uintptr_t>(p) & 7); --n) if (*p++) return false;
+    for (; n >= 8; n -= 8, p += 8) { u64 w; memcpy(&w, p, 8); if (w) return false; }
+    for (; n; --n) if (*p++) return false;
+    return true;
+}
+void lazy_fill() {
+    std::vector<const wasm_data::Entry*> banks;
+    {
+        std::unique_lock lk(g_lazy_mutex);
+        g_lazy_cv.wait_for(lk, std::chrono::seconds(30), [] { return g_lazy_open == 0; });
+        banks = g_lazy_banks;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::vector<u8>> raw(banks.size());
+    u64 bytes = 0;
+    for (size_t i = 0; i < banks.size(); i++) {
+        raw[i].resize(banks[i]->size);
+        if (wasm_data::read(banks[i]->url, banks[i]->size, 0, raw[i].data(), raw[i].size()) != (ssize_t)raw[i].size())
+            raw[i].clear();
+        bytes += raw[i].size();
+    }
+    const double fetch_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    // One pass over the guest's allocation window for every tag (the buffers are 4-aligned; 2026-12-17 bench: 13/13 found
+    // between 0x30000000 and 0x40000000).
+    const u64 mem = static_cast<u64>(__builtin_wasm_memory_size(0)) * 65536;
+    const u32 lo = 0x30000000, hi = static_cast<u32>(std::min<u64>(0x40000000, mem));
+    std::vector<std::vector<u32>> hits(banks.size());
+    u32 magic;
+    memcpy(&magic, "F1CE", 4);
+    for (u32 a = lo; a + 16 <= hi; a += 4) {
+        u32 w;
+        memcpy(&w, gmem(a), 4);
+        if (w != magic || memcmp(gmem(a), "F1CELAZY", 8) != 0) continue;
+        u32 id;
+        memcpy(&id, gmem(a + 8), 4);
+        if (id < banks.size() && a >= kLazyTagAt) hits[id].push_back(a - static_cast<u32>(kLazyTagAt));
+    }
+    u32 filled = 0;
+    for (size_t i = 0; i < banks.size(); i++) {
+        u8 tag[16];
+        lazy_tag(static_cast<u32>(i), banks[i]->size, tag);
+        std::vector<u32> ok;
+        for (u32 base : hits[i]) {
+            const u64 n = banks[i]->size;
+            if (base + n > hi || memcmp(gmem(base + static_cast<u32>(kLazyTagAt)), tag, 16) != 0) continue;
+            if (all_zero(gmem(base), kLazyTagAt) && all_zero(gmem(base + static_cast<u32>(kLazyTagAt) + 16), n - kLazyTagAt - 16))
+                ok.push_back(base);
+        }
+        if (ok.size() == 1 && !raw[i].empty()) {
+            memcpy(gmem(ok[0]), raw[i].data(), raw[i].size());
+            filled++;
+        } else {
+            LOG_W("fs: lazy bank %s not filled: %zu tagged buffers, %zu untouched, %s", banks[i]->url.c_str(), hits[i].size(),
+                  ok.size(), raw[i].empty() ? "fetch failed" : "fetched");
+        }
+    }
+    const double all_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    printf("[perf] lazy banks: %u/%zu filled, %.1f MB fetched in %.2f s, done %.2f s after the picture\n", filled,
+           banks.size(), bytes / 1e6, fetch_s, all_s);
+    std::lock_guard lk(g_lazy_mutex);
+    g_lazy_filling = false;
+    g_lazy_cv.notify_all();
+}
+}   // namespace (reopened below)
+extern std::atomic<bool> g_boot_visible;   // hle_frontend.cpp: the page lifted its curtain
+// hle_gcm.cpp vblank thread, once the first picture is up: the prefetches the boot deferred
+// offline.wad's car-model region the boot wave left out (maybe_prefetch_wave): fetched once the picture is up, so the
+// menus' idle link carries it instead of the first race load waiting for it (+10 s to drive at 20 Mbit/s without this)
+std::atomic<const wasm_data::Entry*> g_cars_wad{nullptr};
+u64 g_cars_from = 0, g_cars_to = 0;
+void fs_boot_visible() {
+    if (g_singlmov_pending.exchange(false, std::memory_order_acq_rel)) prefetch_file("/app_home/movies/720p/singlmov.bik");
+    bool fill = false;
+    {
+        std::lock_guard lk(g_lazy_mutex);
+        if (!g_lazy_banks.empty() && !g_lazy_filling) fill = g_lazy_filling = true;
+    }
+    if (fill) {
+        prefetch_engines();
+        std::thread(lazy_fill).detach();
+    }
+    if (const auto* cars = g_cars_wad.exchange(nullptr)) prefetch_grid(cars, g_cars_from, g_cars_to);
+}
+namespace {
 void maybe_prefetch_wave(const std::string& path) {
     std::string low = path;
     for (char& ch : low) ch = (char)tolower((unsigned char)ch);
@@ -160,26 +285,50 @@ void maybe_prefetch_wave(const std::string& path) {
     if ((low.size() >= 11 && low.compare(low.size() - 11, 11, "offline.wad") == 0 && claim_prefetch_wave("boot:offline")) ||
         (low.size() >= 10 && low.compare(low.size() - 10, 10, "online.wad") == 0 && claim_prefetch_wave("boot:online"))) {
         const bool online = low.compare(low.size() - 10, 10, "online.wad") == 0;
-        if (online) g_online_image = true;
         const auto* wad = wasm_data::lookup(fs_host_path(path), g_game_dir);
         if (!wad || wad->is_dir()) return;
+        // S4 design C (tools/stage_unpacked_disc.py) stores every entry decoded, which moves the boot reads further
+        // into the file: retail offline.wad = 382,099,456 B and online.wad = 238,279,936 B, unpacked ~854 MB and
+        // ~627 MB. The size alone tells the two layouts apart, so the retail offsets below stay exactly as traced.
+        const bool unpacked = wad->size > (online ? 400 : 600) * kMiB;
         if (online) {
+            if (unpacked) {
+                prefetch_entry_head(wad, 24 * kMiB);
+                prefetch_grid(wad, 64 * kMiB, 108 * kMiB);
+                prefetch_grid(wad, 112 * kMiB, 136 * kMiB);
+                return;
+            }
             prefetch_entry_head(wad, 12 * kMiB);
             for (u64 pos : {36 * kMiB, 40 * kMiB, 44 * kMiB, 52 * kMiB})   // whole 4 MiB grid chunks
                 if (pos < wad->size) wasm_data::prefetch_hint(wad->url, wad->size, pos, std::min(4 * kMiB, wad->size - pos));
             return;
         }
-        prefetch_entry_head(wad, 4 * kMiB);
+        const u64 head = unpacked ? 8 * kMiB : 4 * kMiB, split = unpacked ? 80 * kMiB : 28 * kMiB,
+                  end = unpacked ? 112 * kMiB : 36 * kMiB;
+        prefetch_entry_head(wad, head);
         for (const char* f : {"f1_2006.dgd", "menu.awt", "menu.awb", "crowds.awt", "crowds.awb", "common.awt", "common.awb"})
             prefetch_file(std::string("/app_home/audio/") + f);
-        prefetch_grid(wad, 4 * kMiB, 28 * kMiB);
-        if (claim_prefetch_wave("grainengine")) prefetch_engines();
-        prefetch_grid(wad, 28 * kMiB, 36 * kMiB);
+        // EBOOT defers the teams' car models (hle_frontend.cpp boot_car_models_hook): their region waits for the race
+        // load / garage instead of taking the boot's link (first picture 31.0 -> 22.9 s at 20 Mbit/s 150 ms, 2 runs each)
+        if (g_online_image) prefetch_grid(wad, head, split);
+        else {
+            prefetch_grid(wad, head, (unpacked ? 16 : 8) * kMiB);
+            prefetch_grid(wad, (unpacked ? 68 : 24) * kMiB, split);
+            g_cars_from = (unpacked ? 16 : 8) * kMiB;
+            g_cars_to = (unpacked ? 68 : 24) * kMiB;
+            g_cars_wad.store(wad);
+            if (g_boot_visible.load(std::memory_order_acquire)) fs_boot_visible();
+        }
+        if (claim_prefetch_wave("grainengine")) prefetch_engines(!lazy_banks_on());
+        prefetch_grid(wad, split, end);
         prefetch_file("/app_home/audio/frontend22_0.mp3");
         return;
     }
+    // The title's music opens before the curtain lifts: singlmov.bik (6 MB, first read at the Single Player menu)
+    // waits for the first picture (fs_boot_visible), so it no longer shares the link with the boot's last reads.
     if (!g_online_image && low == "/app_home/audio/frontend22_0.mp3" && claim_prefetch_wave("singlmov")) {
-        prefetch_file("/app_home/movies/720p/singlmov.bik");
+        g_singlmov_pending.store(true, std::memory_order_release);
+        if (g_boot_visible.load(std::memory_order_acquire)) fs_boot_visible();
         return;
     }
 
@@ -207,7 +356,7 @@ void maybe_prefetch_wave(const std::string& path) {
     // external/onboard banks on the way to the lobby, and the wave pulled every team's (26.5 MB on a 40 Mbit/s link, 2026-12-05);
     // each opened bank is still fetched whole on open (data_range.cpp, <= 8 MiB).
     if (low.find("/audio/grainengine/") != std::string::npos) {
-        if (!g_online_image && claim_prefetch_wave("grainengine")) prefetch_engines();
+        if (!g_online_image && claim_prefetch_wave("grainengine")) prefetch_engines(!lazy_banks_on());
         return;
     }
 
@@ -265,6 +414,9 @@ void maybe_prefetch_wave(const std::string& path) {
 }
 #endif
 }  // namespace
+#ifndef F1CE_BROWSER_DATA
+void fs_boot_visible() {}
+#endif
 
 FILE* fopen_u8(const std::string& path, const char* mode) {
 #ifdef _WIN32
@@ -296,9 +448,27 @@ std::string fs_host_path(const std::string& g) {
     return PATH_STR(resolve_case(out));
 }
 
+namespace rsx { extern std::atomic<u32> g_scene_tag; }   // rsx_common.cpp: the scene the renderer tags programs with
 namespace fs {
 
+// a track starts loading: the scene becomes the track (the prelink links its programs during the loading screen). EBOOT
+// opens /app_home/tracks/<track>/<track>.tbf, ONLINE.BIN /app_home/tracks/<track>.wad (from OPFS or the network): both
+// <track>, FNV-1a, never 0 (the menus). Other files under tracks/ (crowds, previews) leave the scene as it is.
+static void note_scene(const std::string& path) {
+    const size_t t = path.find("/tracks/");
+    if (t == std::string::npos) return;
+    const size_t a = t + 8, slash = path.find('/', a);
+    size_t b;
+    if (slash != std::string::npos && path.find(".tbf", slash) != std::string::npos) b = slash;
+    else if (slash == std::string::npos && path.size() > a + 4 && path.compare(path.size() - 4, 4, ".wad") == 0) b = path.size() - 4;
+    else return;
+    u32 h = 2166136261u;
+    for (size_t i = a; i < b; i++) h = (h ^ (u8)std::tolower((unsigned char)path[i])) * 16777619u;
+    rsx::g_scene_tag.store(h | 1, std::memory_order_release);
+}
+
 s32 open(const std::string& path, s32 flags, u32 fd_out) {
+    note_scene(path);
     std::string host = fs_host_path(path);
 #ifdef F1CE_BROWSER_DATA
     if (wasm_data::contains(host, g_game_dir)) {
@@ -318,11 +488,31 @@ s32 open(const std::string& path, s32 flags, u32 fd_out) {
         if (entry->is_dir()) return CELL_EISDIR;
         if ((flags & O_CREAT) && (flags & O_EXCL)) return CELL_EEXIST;
         if (flags & (O_ACCMODE | O_TRUNC | O_APPEND)) return CELL_EPERM;
+        std::string low = path;
+        for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        u32 lazy = 0;
+        if (!g_boot_visible.load(std::memory_order_acquire) && lazy_banks_on() && is_lazy_bank(low)) {
+            std::lock_guard lk(g_lazy_mutex);
+            if (!g_lazy_filling) {
+                g_lazy_banks.push_back(entry);
+                lazy = static_cast<u32>(g_lazy_banks.size());
+                g_lazy_open++;
+            }
+        }
+        if (low.rfind("/app_home/tracks/", 0) == 0) {   // the race reads the engine banks: they must be in by now
+            std::unique_lock lk(g_lazy_mutex);
+            if (g_lazy_filling) {
+                const auto t = std::chrono::steady_clock::now();
+                g_lazy_cv.wait(lk, [] { return !g_lazy_filling; });
+                printf("[perf] lazy banks: track open waited %.2f s\n",
+                       std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
+            }
+        }
         u32 fd = 0;
         {
             std::lock_guard lk(g_fs_mutex);
             fd = g_next_fd++;
-            g_files.emplace(fd, File{.disc = entry});
+            g_files.emplace(fd, File{.disc = entry, .lazy = lazy});
         }
         st32(fd_out, fd);
         LOG_I("fs open: %s flags=%x -> fd %u (HTTP disc)", path.c_str(), flags, fd);
@@ -365,6 +555,7 @@ s32 read(u32 fd, u32 buf, u64 size, u32 nread_out) {
     // Release g_fs_mutex across HTTP disc reads so one thread's Range fetch never stalls other threads.
     const wasm_data::Entry* disc = nullptr;
     u64 disc_pos = 0;
+    u32 lazy = 0;
     {
         std::lock_guard lk(g_fs_mutex);
         auto it = g_files.find(fd);
@@ -372,11 +563,17 @@ s32 read(u32 fd, u32 buf, u64 size, u32 nread_out) {
         if (it->second.disc) {
             disc = it->second.disc;
             disc_pos = it->second.vpos;
+            lazy = it->second.lazy;
         }
     }
     if (disc) {
-        const auto count = wasm_data::read(disc->url, disc->size, disc_pos,
-                                           gmem(buf), std::min(size, disc->size));
+        ssize_t count;
+        if (lazy) {
+            count = disc_pos >= disc->size ? 0 : static_cast<ssize_t>(std::min(size, disc->size - disc_pos));
+            lazy_read(lazy - 1, disc, disc_pos, gmem(buf), static_cast<u64>(count));
+        } else {
+            count = wasm_data::read(disc->url, disc->size, disc_pos, gmem(buf), std::min(size, disc->size));
+        }
         if (count < 0) {
             if (nread_out) st64(nread_out, 0);
             return CELL_EIO;
@@ -417,6 +614,12 @@ s32 close(u32 fd) {
     auto it = g_files.find(fd);
     if (it == g_files.end()) return CELL_EBADF;
     if (it->second.f) fclose(it->second.f);
+#ifdef F1CE_BROWSER_DATA
+    if (it->second.lazy) {
+        std::lock_guard lz(g_lazy_mutex);
+        if (g_lazy_open && --g_lazy_open == 0) g_lazy_cv.notify_all();
+    }
+#endif
     g_files.erase(it);
     return CELL_OK;
 }

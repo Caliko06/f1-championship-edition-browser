@@ -21,8 +21,13 @@
 #include <immintrin.h>
 #ifdef __EMSCRIPTEN__
 #include <wasm_simd128.h>
+#include <emscripten.h>
+#else
+#include <chrono>
+static double emscripten_get_now() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 #endif
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <atomic>
 #include <vector>
@@ -53,10 +58,26 @@ static bool decline(const char* why, u32 a = 0, u32 b = 0) {
     if (n++ < 8) LOG_I("geom nj: declined (%s %x %x)", why, a, b);
     return false;
 }
+// F1CE_GEOM_STATIC=1 (off by default until the stall of 2026-12-17 is understood, web/plan/plan.json step 10):
+// a piece's index list is either its whole triangle list
+// or nothing (all of it off one side of the screen). The GPU culls triangles itself; a list that does not depend on the
+// view is converted and uploaded once (rsx_draw_shared.inl) instead of every frame.
+static const bool g_static_lists = getenv("F1CE_GEOM_STATIC") && atoi(getenv("F1CE_GEOM_STATIC")) != 0;
+static const bool g_geom_stats = getenv("F1CE_GEOM_STATS") != nullptr;
+static void nj_stats(u32 ntri, u32 nkept, double t0) {
+    static std::atomic<u64> jobs{0}, empty{0}, in{0}, out{0}, ns{0};
+    ns += (u64)((emscripten_get_now() - t0) * 1e6); in += ntri; out += nkept; empty += nkept == 0;
+    const u64 n = ++jobs;
+    if (n % 20000 == 0)
+        LOG_I("geom stats: static=%d jobs %llu empty %llu tris %llu -> %llu kernel %.1f ms (%.2f us/job)", (int)g_static_lists,
+              (unsigned long long)n, (unsigned long long)empty.load(), (unsigned long long)in.load(), (unsigned long long)out.load(),
+              ns.load() / 1e6, ns.load() / 1e3 / n);
+}
 extern bool g_geom_op_prof;
 void geom_op_prof(u32 handler, u64 tsc);
 bool geom_nj_kept(const u8* set1, u32 set1_size, std::vector<u16>& kept, u32& pad, u16 pad_abc[3]) {
     const u64 pt0 = g_geom_op_prof ? __rdtsc() : 0;
+    const double st0 = g_geom_stats ? emscripten_get_now() : 0;
     static const u8 lens[41] = {1, 0, 0, 0, 2, 2, 3, 3, 3, 4, 2, 3, 4, 7, 2, 2, 2, 3, 2, 2, 3, 2, 3, 10, 3, 4, 3, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1};
     u32 nv = 0, pos = 0, tri = 0, ntri = 0, p14 = 0, p15 = 0;
     u64 seen = 0;
@@ -123,21 +144,34 @@ bool geom_nj_kept(const u8* set1, u32 set1_size, std::vector<u16>& kept, u32& pa
     };
     const auto pmin4 = [](__m128 a, __m128 b) -> __m128 { return (__m128)wasm_f32x4_pmin((v128_t)b, (v128_t)a); };
     const auto pmax4 = [](__m128 a, __m128 b) -> __m128 { return (__m128)wasm_f32x4_pmax((v128_t)b, (v128_t)a); };
-    {
-        const u32 nv4 = (nv + 3) & ~3u;
+    const u32 nv4 = (nv + 3) & ~3u;
         const __m128 c53 = _mm_set1_ps(C4.x), c18 = _mm_set1_ps(C4.y), c54 = _mm_set1_ps(C4.z), c6 = _mm_set1_ps(C4.w);
         const __m128 c28 = _mm_set1_ps(X.x), c30 = _mm_set1_ps(X.y), c31 = _mm_set1_ps(X.z), c13 = _mm_set1_ps(X.w);
         const __m128 c48 = _mm_set1_ps(Y.x), c50 = _mm_set1_ps(Y.y), c51 = _mm_set1_ps(Y.z), c52v = _mm_set1_ps(Y.w);
         const __m128 c34v = _mm_set1_ps(c34), c16v = _mm_set1_ps(c16), one = _mm_set1_ps(1.0f);
         const __m128 zero = _mm_setzero_ps();
-        for (u32 v = 0; v < nv4; v += 4) {
-            alignas(16) float xs[4], ys[4], zs[4];
-            for (u32 k = 0; k < 4; k++) {
-                const u32 vi = v + k < nv ? v + k : 0;
-                const u8* q = set1 + pos + vi * 12;
-                xs[k] = bef(q); ys[k] = bef(q + 4); zs[k] = bef(q + 8);
+        const auto xf = [&](u32 v) {
+            __m128 x, y, z;
+            if (v + 4 <= nv) {
+                const u8* q = set1 + pos + v * 12;
+                const v128_t r0 = wasm_v128_load(q);
+                const v128_t r1 = wasm_v128_load(q + 16);
+                const v128_t r2 = wasm_v128_load(q + 32);
+                const v128_t a = wasm_i8x16_shuffle(r0, r0, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+                const v128_t b = wasm_i8x16_shuffle(r1, r1, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+                const v128_t c = wasm_i8x16_shuffle(r2, r2, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+                x = (__m128)wasm_i32x4_shuffle(wasm_i32x4_shuffle(a, b, 0, 3, 6, 6), c, 0, 1, 2, 5);
+                y = (__m128)wasm_i32x4_shuffle(wasm_i32x4_shuffle(a, b, 1, 4, 7, 7), c, 0, 1, 2, 6);
+                z = (__m128)wasm_i32x4_shuffle(wasm_i32x4_shuffle(a, b, 2, 5, 2, 5), c, 0, 1, 4, 7);
+            } else {
+                alignas(16) float xs[4], ys[4], zs[4];
+                for (u32 k = 0; k < 4; k++) {
+                    const u32 vi = v + k < nv ? v + k : 0;
+                    const u8* q = set1 + pos + vi * 12;
+                    xs[k] = bef(q); ys[k] = bef(q + 4); zs[k] = bef(q + 8);
+                }
+                x = _mm_load_ps(xs); y = _mm_load_ps(ys); z = _mm_load_ps(zs);
             }
-            const __m128 x = _mm_load_ps(xs), y = _mm_load_ps(ys), z = _mm_load_ps(zs);
             const __m128 pp = sat4(_mm_fmadd_ps(c18, y, sat4(_mm_fmadd_ps(x, c53, c6))));
             const __m128 qq = sat4(_mm_fmadd_ps(c30, y, sat4(_mm_fmadd_ps(x, c28, c13))));
             const __m128 uu = sat4(_mm_fmadd_ps(c50, y, sat4(_mm_fmadd_ps(x, c48, c52v))));
@@ -149,9 +183,10 @@ bool geom_nj_kept(const u8* set1, u32 set1_size, std::vector<u16>& kept, u32& pa
             const __m128 t2 = _mm_unpacklo_ps(w, zero), t3 = _mm_unpackhi_ps(w, zero);
             vq[v + 0] = _mm_shuffle_ps(t0, t2, 0x44); vq[v + 1] = _mm_shuffle_ps(t0, t2, 0xEE);
             vq[v + 2] = _mm_shuffle_ps(t1, t3, 0x44); vq[v + 3] = _mm_shuffle_ps(t1, t3, 0xEE);
-        }
-    }
+        };
+    if (!g_static_lists) for (u32 v = 0; v < nv4; v += 4) xf(v);
 #else
+    const auto xf = [](u32) {};   // (the whole set is transformed here)
     {
         const auto splat = [](float f) { return _mm256_set1_ps(f); };
         const __m256 c53 = splat(C4.x), c18 = splat(C4.y), c54 = splat(C4.z), c6 = splat(C4.w);
@@ -209,18 +244,16 @@ bool geom_nj_kept(const u8* set1, u32 set1_size, std::vector<u16>& kept, u32& pa
         }
         return v;
     };
-    kept.resize(ntri * 3 + 12);
-    u16* out = kept.data();
-    u32 nkept = 0, oob = 0, last_keep = 1;
-    for (u32 t = 0; t < ntri; t += 4) {
-        const u32 m = ntri - t < 4 ? ntri - t : 4;
-        u32 ia[4], ib[4], ic[4];
+    u32 oob = 0;
+    const auto load = [&](u32 t, u32 m, u32* ia, u32* ib, u32* ic) {
         for (u32 k = 0; k < 4; k++) {
             const u8* q = set1 + tri + (t + (k < m ? k : 0)) * 6;
             ia[k] = be16(q); ib[k] = be16(q + 2); ic[k] = be16(q + 4);
             oob |= (u32)(ia[k] >= nv) | (u32)(ib[k] >= nv) | (u32)(ic[k] >= nv);
             ia[k] = ia[k] < nv ? ia[k] : 0; ib[k] = ib[k] < nv ? ib[k] : 0; ic[k] = ic[k] < nv ? ic[k] : 0;
         }
+    };
+    const auto keep4 = [&](const u32* ia, const u32* ib, const u32* ic) -> u32 {
         __m128 ax = vq[ia[0]], ay = vq[ia[1]], az = vq[ia[2]], aw = vq[ia[3]];
         __m128 bx = vq[ib[0]], by = vq[ib[1]], bz = vq[ib[2]], bw = vq[ib[3]];
         __m128 cx = vq[ic[0]], cy = vq[ic[1]], cz = vq[ic[2]], cw = vq[ic[3]];
@@ -255,7 +288,42 @@ bool geom_nj_kept(const u8* set1, u32 set1_size, std::vector<u16>& kept, u32& pa
         const __m128 drop = _mm_or_ps(_mm_or_ps(_mm_or_ps(same_col, same_row), _mm_or_ps(hx, hy)),
                                       _mm_or_ps(facing, _mm_or_ps(_mm_cmpgt_ps(minx, c71), _mm_cmpgt_ps(miny, c69))));
         const __m128 nearv = _mm_or_ps(_mm_cmpgt_ps(c52, az), _mm_or_ps(_mm_cmpgt_ps(c52, bz), _mm_cmpgt_ps(c52, cz)));
-        const u32 keep = (u32)(~_mm_movemask_ps(drop) | _mm_movemask_ps(nearv));
+        return (u32)(~_mm_movemask_ps(drop) | _mm_movemask_ps(nearv));
+    };
+    if (g_static_lists) {
+        // Only "does any triangle survive?" is asked of the view: stop at the first one that does, transforming just
+        // the vertices looked at. The list is then the whole one or none, as many draws as before.
+        thread_local std::vector<u32> done; thread_local u32 gen = 0;
+        if (done.size() < (nv + 3) / 4) done.resize((nv + 3) / 4 + 64, 0);
+        if (!++gen) { std::fill(done.begin(), done.end(), 0); gen = 1; }
+        const auto need = [&](u32 v) { if (done[v >> 2] != gen) { done[v >> 2] = gen; xf(v & ~3u); } };
+        bool any = false;
+        for (u32 t = 0; t < ntri && !any; t += 4) {
+            const u32 m = ntri - t < 4 ? ntri - t : 4;
+            u32 ia[4], ib[4], ic[4];
+            load(t, m, ia, ib, ic);
+            for (u32 k = 0; k < 4; k++) { need(ia[k]); need(ib[k]); need(ic[k]); }
+            any = (keep4(ia, ib, ic) & ((1u << m) - 1)) != 0;
+        }
+        if (oob) return false;
+        kept.resize(any ? ntri * 3 : 0);
+        for (u32 i = 0; i < kept.size(); i++) {
+            const u16 v = be16(set1 + tri + 2 * i);
+            if (v >= nv) return false;
+            kept[i] = v;
+        }
+        pad = ~0u;
+        if (g_geom_stats) nj_stats(ntri, (u32)kept.size() / 3, st0);
+        return true;
+    }
+    kept.resize(ntri * 3 + 12);
+    u16* out = kept.data();
+    u32 nkept = 0, last_keep = 1;
+    for (u32 t = 0; t < ntri; t += 4) {
+        const u32 m = ntri - t < 4 ? ntri - t : 4;
+        u32 ia[4], ib[4], ic[4];
+        load(t, m, ia, ib, ic);
+        const u32 keep = keep4(ia, ib, ic);
         for (u32 k = 0; k < m; k++)   // kept ones in order (a branch beat the SPU loop's store-every-time here)
             if ((keep >> k) & 1) {
                 u16* o = out + 3 * nkept++;
@@ -275,5 +343,6 @@ bool geom_nj_kept(const u8* set1, u32 set1_size, std::vector<u16>& kept, u32& pa
         pad_abc[0] = be16(q); pad_abc[1] = be16(q + 2); pad_abc[2] = be16(q + 4);
     }
     kept.resize(nkept * 3);
+    if (g_geom_stats) nj_stats(ntri, nkept, st0);
     return true;
 }

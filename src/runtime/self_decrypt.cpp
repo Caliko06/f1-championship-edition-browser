@@ -278,8 +278,15 @@ struct Inflate {
 };
 
 std::vector<u8> read_file(const std::filesystem::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    return std::vector<u8>((std::istreambuf_iterator<char>(f)), {});
+    // one sized read: istreambuf_iterator pushed the 10+ MB executable byte by byte (a missing file stays empty)
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    const std::streamoff n = f ? (std::streamoff)f.tellg() : -1;
+    if (n <= 0) return {};
+    std::vector<u8> out((size_t)n);
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(out.data()), n);
+    out.resize((size_t)f.gcount());
+    return out;
 }
 }  // namespace
 

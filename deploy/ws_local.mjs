@@ -39,13 +39,24 @@ export function installWorkerdShims() {
   };
 }
 
+// state.storage for dev: the get/put/delete subset worker.mjs uses (put takes an entries object, delete a key list),
+// in memory, so /names works locally exactly as on Cloudflare but a dev-server restart forgets every name.
+function memoryStorage() {
+  const rows = new Map();
+  return {
+    get: async (key) => rows.get(key),
+    put: async (entries) => { for (const [key, value] of Object.entries(entries)) rows.set(key, structuredClone(value)); },
+    delete: async (keys) => keys.reduce((n, key) => n + rows.delete(key), 0),
+  };
+}
+
 // env.ROOM for dev: one instance per name, as Durable Objects are.
 export function durableNamespace(Class, env) {
   const live = new Map();
   return {
     idFromName: (name) => name,
     get: (id) => {
-      if (!live.has(id)) live.set(id, new Class({ id }, env));
+      if (!live.has(id)) live.set(id, new Class({ id, storage: memoryStorage() }, env));
       return live.get(id);
     },
   };
@@ -117,6 +128,7 @@ export function bridge(req, socket, head, client) {
       server.emit("message", { data: finalOp === 1 ? whole.toString() : ab });
     }
   });
+  socket.on("end", finish);
   socket.on("close", finish);
   socket.on("error", () => { server.emit("error", {}); finish(); });
 }

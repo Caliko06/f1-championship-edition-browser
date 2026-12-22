@@ -56,7 +56,7 @@ void dump_wkl_arg(const char* why, u32 wid, u64 arg) {
 }
 struct Task { u32 taskset, elf, context, ls_pattern; u64 arg[2]; };
 std::mutex g_spurs_mutex;
-std::vector<Task> g_tasks;
+u32 g_tasks_created = 0;   // task ids (a vector of every task ever created only grew: ~200-500 a second)
 
 constexpr u32 PM_BASE = 0xA00;      // all PM-internal branches resolve inside [0xA00, 0xA00 + size)
 constexpr u32 KCTX = 0x100;         // context block handed to the PM in r3
@@ -352,6 +352,7 @@ void spu_worker(u32 num) {
     g_worker_spu[num & 7] = spu.get();
     u32 idle_streak = 0;
     u64 idle_since = 0;
+    u32 idle_turns = 0;
     LineWait idle_lw;
     static const bool old_idle = getenv("F1CE_SPIN_WAIT") != nullptr;
     for (;;) {
@@ -425,10 +426,14 @@ void spu_worker(u32 num) {
             // nothing ready: block until the ready counts' line is written (SPU atomics, PPU atomics and HLE updates
             // notify; 1 ms at most, which also covers rule 2), after a short spin for the gaps between jobs
             if (old_idle) { idle_wait(idle_since, 100); continue; }
-            const u64 now = time_usec();
-            if (!idle_since) idle_since = now;
-            if (now - idle_since < 30) { for (int i = 0; i < 16; i++) _mm_pause(); continue; }
-            if (!idle_lw.armed) { line_wait_arm(idle_lw, g_sp.ea, g_sp.ea); continue; }   // (checks once more first)
+            if (!idle_lw.armed) {
+                // (the clock is a call into JavaScript in wasm: the spin reads it every 16th turn, not on each)
+                if (!idle_since) { idle_since = time_usec(); idle_turns = 0; }
+                if (++idle_turns & 15) continue;
+                if (time_usec() - idle_since < 30) continue;
+                line_wait_arm(idle_lw, g_sp.ea, g_sp.ea);   // (checks once more first)
+                continue;
+            }
             line_wait_block(idle_lw, 1);
             continue;
         }
@@ -903,7 +908,7 @@ void dump_flag_stall(u32 f, u16 mask, u32 mode) {
     u64 now = time_usec();
     {
         std::lock_guard lk(g_live_m);
-        LOG_W("freeze: %zu live tasks, %zu tasks created", g_live.size(), g_tasks.size());
+        LOG_W("freeze: %zu live tasks, %zu tasks created", g_live.size(), (size_t)g_tasks_created);
         for (auto& [tid, l] : g_live) {
             SPUThread& s = *l.spu;
             u32 pc0 = s.pc; u64 i0 = s.instructions;
@@ -1069,8 +1074,7 @@ HLE_FUNC(cellSpursCreateTask) {
     std::lock_guard lk(g_spurs_mutex);
     Task t{(u32)ARG(0), (u32)ARG(2), (u32)ARG(3), (u32)ARG(5), {0, 0}};
     if (ARG(6)) { t.arg[0] = ld64((u32)ARG(6)); t.arg[1] = ld64((u32)ARG(6) + 8); }
-    u32 tid = (u32)g_tasks.size();
-    g_tasks.push_back(t);
+    u32 tid = g_tasks_created++;
     st32((u32)ARG(1), tid);
     start_task(tid, t);
     RET(CELL_OK);
@@ -1127,7 +1131,11 @@ static s32 flag_wait(u32 f, u32 mask_ptr, u32 mode, bool block) {
     u16 mask = ld16(mask_ptr);
     u64 wait_start = 0;
     LineWait lw;
-    struct Rel { LineWait& w; ~Rel() { line_wait_release(w); } } rel{lw};
+    struct Rel {
+        LineWait& w;
+        u64 t0;   // (the main thread's blocking waits, for the pacing line)
+        ~Rel() { line_wait_release(w); if (t0) g_main_waits.add(1, time_usec() - t0); }
+    } rel{lw, block && on_main_thread() ? time_usec() : 0};
     bool dumped = false;
     for (u64 spins = 0;; spins++) {
         if (block && !dumped && spins >= 64) {

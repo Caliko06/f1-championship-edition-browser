@@ -1,15 +1,8 @@
 // Parts shared by the OpenGL and Vulkan renderers: RSX register file, microcode translation to GLSL, hashes, the
 // block allocator and the program database. Only one renderer runs in a process (rsx.cpp picks it).
-#ifdef _WIN32
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
 #include "rsx_common.h"
 #include "kernel.h"
-#ifdef __EMSCRIPTEN__
 #include "webgl2_shader.h"
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -65,15 +58,9 @@ Prof g_prof;
 const u32 g_watch_fp = getenv("F1CE_WATCH_FP") ? (u32)strtoul(getenv("F1CE_WATCH_FP"), nullptr, 16) : ~0u;
 u32 g_prim = 0;
 std::vector<Range> g_array_ranges, g_index_ranges;
-std::vector<u32> g_inline;
-bool g_vtx_gpu = false;   // vertex pulling on (F1CE_VTX_CPU=1: CPU conversion into float4 attribute buffers)
+bool g_vpull = false;
 bool g_vc_ubo = true;
-bool g_shader_vk = false;   // the translators emit Vulkan GLSL (see the end of rsx_common.h)
-#ifdef __EMSCRIPTEN__
 static constexpr const char* gl_shader_header = webgl2_shader_header;
-#else
-static constexpr const char* gl_shader_header = "#version 420 core\n";
-#endif
 
 // fingerprint of [ea, ea + bytes): 512 words sampled evenly
 u64 mem_fingerprint(u32 ea, u32 bytes) {
@@ -117,60 +104,7 @@ u32 location_to_ea(u32 offset, bool main_memory) {
 // The formats are in hle_aspect.cpp.
 bool scaled_glsl() { static const bool v = !getenv("F1CE_NATIVE_GLSL"); return v; }
 
-// 5x7 font of the progress label: the renderers have no text path of their own, so each lit run of a row is a rectangle
-// they clear (no shaders are ready at this point)
-std::vector<TextRect> progress_label(double frac, const char* what, s32 ww, s32 wh, s32 bar_top) {
-    static const struct { char c; u8 rows[7]; } font[] = {
-        {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}}, {'a', {0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F}},
-        {'d', {0x01, 0x01, 0x0D, 0x13, 0x11, 0x11, 0x0F}}, {'e', {0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E}},
-        {'g', {0x00, 0x00, 0x0F, 0x11, 0x0F, 0x01, 0x0E}}, {'h', {0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11}},
-        {'i', {0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E}}, {'n', {0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11}},
-        {'o', {0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E}}, {'r', {0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10}},
-        {'s', {0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E}}, {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
-        {'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}}, {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
-        {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}}, {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},
-        {'3', {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}}, {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},
-        {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}}, {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},
-        {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}}, {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},
-        {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
-    };
-    char text[64];
-    snprintf(text, sizeof(text), "Loading %s... %d%%", what, (int)(std::clamp(frac, 0.0, 1.0) * 100));
-    const s32 cell = std::max(2, wh / 200), len = (s32)strlen(text);
-    const s32 x0 = (ww - (len * 6 - 1) * cell) / 2, y0 = bar_top - 12 * cell;
-    std::vector<TextRect> out;
-    for (s32 i = 0; i < len; i++)
-        for (const auto& g : font) {
-            if (g.c != text[i]) continue;
-            for (s32 row = 0; row < 7; row++)
-                for (s32 col = 0; col < 5; col++) {
-                    if (!((g.rows[row] >> (4 - col)) & 1)) continue;
-                    s32 run = 1;
-                    while (col + run < 5 && ((g.rows[row] >> (4 - col - run)) & 1)) run++;
-                    out.push_back({x0 + (i * 6 + col) * cell, y0 + row * cell, run * cell, cell});
-                    col += run - 1;
-                }
-        }
-    return out;
-}
-
 // ------------------------------------------------------------------ shaders
-// Vulkan dialect: set 0 holds the vertex constants (0), the draw's parameters (1), the fragment constants (2) and the
-// vertex pulling buffers (3, 4), set 1 the textures as descriptor arrays; u_slot gives each unit's index in them.
-static const char* vk_header() {
-    return "#version 450 core\n"
-           "#extension GL_EXT_scalar_block_layout : require\n"
-           "#extension GL_EXT_nonuniform_qualifier : require\n"
-           "layout(scalar, set = 0, binding = 1) uniform DRAW {\n"
-           " vec4 u_vp_scale; vec4 u_vp_offset; vec4 u_surface; vec4 u_alpha_test; vec4 u_fog;\n"
-           " vec2 u_res_scale; float u_ui_clamp; float u_pad;\n"
-           " ivec4 u_va[16];\n"
-           " float u_tex_flip[16]; vec2 u_tex_scale[16]; float u_tex_depth[16]; float u_remap[16];\n"
-           " int u_slot[16]; int u_vslot[4];\n"
-           "};\n"
-           "layout(set = 1, binding = 0) uniform sampler2D g_tex[];\n"
-           "layout(set = 1, binding = 1) uniform samplerCube g_cube[];\n";
-}
 const char* SWZ = "xyzw";
 
 std::string swizzle_str(u32 sx, u32 sy, u32 sz, u32 sw) {
@@ -197,13 +131,11 @@ std::string masked_assign(const std::string& dst, const std::string& mask, const
 
 // ---------------- vertex program
 
-#ifdef __EMSCRIPTEN__
 static constexpr const char* kWebVcPDecl =
     "layout(std140) uniform VC_P {\n"
     " vec4 CP[10]; vec4 u_vp_scale; vec4 u_vp_offset; vec4 u_surface;\n"
     " vec4 u_alpha_test; vec4 u_fog; vec2 u_res_scale; float u_ui_clamp; float u_pad_p;\n"
     "};\n";
-#endif
 
 static inline int compact_vc_slot(u32 ci) {
     if (ci >= 256 && ci <= 271) return (int)(ci - 256);
@@ -247,72 +179,12 @@ int array_size(const std::string& src, const char* name, int min_n) {
     }
     return n;
 }
-// Vertex pulling (roadmap step 2): the vertex program reads the raw big-endian guest records itself from two buffer
-// textures (the stream ring and the vertex heap) and decodes the RSX formats, as fetch_attr() does on the CPU.
-// u_va[i]: x = byte offset of record 0 in its buffer, y = stride, z = type | size << 4 | modulo << 8 | ring << 9
-// (type 0: attribute disabled, reads (0, 0, 0, 1)), w = frequency. gl_VertexID is the guest vertex index.
-bool vp_uses_input(const std::string& body, int i) {   // "in_attr<i>" not followed by another digit
-    std::string n = "in_attr" + std::to_string(i);
-    for (size_t q = body.find(n); q != std::string::npos; q = body.find(n, q + 1))
-        if (q + n.size() >= body.size() || !isdigit((unsigned char)body[q + n.size()])) return true;
-    return false;
-}
-
-std::string vp_fetch_glsl(const std::string& body) {
-    std::string s = g_shader_vk
-        ? "layout(std430, set = 0, binding = 3) readonly buffer VaRing { uint d[]; } va_ring;\n"
-          "layout(std430, set = 0, binding = 4) readonly buffer VaHeap { uint d[]; } va_heap;\n"
-          "uint va_w(int a, bool r) { return r ? va_ring.d[a >> 2] : va_heap.d[a >> 2]; }\n"
-        : "uniform usamplerBuffer u_va_ring;\nuniform usamplerBuffer u_va_heap;\nuniform ivec4 u_va[16];\n"
-          "uint va_w(int a, bool r) { return r ? texelFetch(u_va_ring, a >> 2).r : texelFetch(u_va_heap, a >> 2).r; }\n";
-    s +=
-        "uint va_u8(int a, bool r) { return (va_w(a, r) >> uint((a & 3) * 8)) & 255u; }\n"
-        "uint va_u16(int a, bool r) {\n"
-        " if ((a & 1) == 0) { uint x = (va_w(a, r) >> uint((a & 2) * 8)) & 0xFFFFu; return ((x & 255u) << 8) | (x >> 8); }\n"
-        " return (va_u8(a, r) << 8) | va_u8(a + 1, r);\n"
-        "}\n"
-        "uint va_u32(int a, bool r) {\n"
-        " if ((a & 3) == 0) { uint w = va_w(a, r); return (w << 24) | ((w & 0xFF00u) << 8) | ((w >> 8) & 0xFF00u) | (w >> 24); }\n"
-        " return (va_u16(a, r) << 16) | va_u16(a + 2, r);\n"
-        "}\n"
-        "float va_s16(uint x) { return float(int(x << 16) >> 16); }\n"
-        "vec4 va_fetch(int i) {\n"
-        " ivec4 d = u_va[i];\n"
-        " int type = d.z & 15, size = min((d.z >> 4) & 15, 4);\n"
-        " vec4 o = vec4(0.0, 0.0, 0.0, 1.0);\n"
-        " if (type == 0) return o;\n"
-        " bool r = (d.z & 512) != 0;\n"
-        " int v = VERTEX_INDEX;\n"
-        " if (d.w > 1) v = (d.z & 256) != 0 ? v % d.w : v / d.w;\n"
-        " int a = d.x + v * d.y;\n"
-        " if (type == 6) {   // CMP 11:11:10\n"
-        "  uint p = va_u32(a, r);\n"
-        "  if (size > 0) o.xyz = vec3(float(int(p << 21) >> 21) / 1023.0, float(int(p << 10) >> 21) / 1023.0, float(int(p) >> 22) / 511.0);\n"
-        "  return o;\n"
-        " }\n"
-        " for (int k = 0; k < 4; k++) {\n"
-        "  if (k >= size) break;\n"
-        "  if (type == 1) o[k] = va_s16(va_u16(a + k * 2, r)) / 32767.0;\n"
-        "  else if (type == 2) o[k] = uintBitsToFloat(va_u32(a + k * 4, r));\n"
-        "  else if (type == 3) o[k] = unpackHalf2x16(va_u16(a + k * 2, r)).x;\n"
-        "  else if (type == 4) o[k] = float(va_u8(a + k, r)) / 255.0;\n"
-        "  else if (type == 5) o[k] = va_s16(va_u16(a + k * 2, r));\n"
-        "  else if (type == 7) o[k] = float(va_u8(a + k, r));\n"
-        " }\n"
-        " return o;\n"
-        "}\n";
-    for (size_t q; (q = s.find("VERTEX_INDEX")) != std::string::npos;) s.replace(q, 12, g_shader_vk ? "gl_VertexIndex" : "gl_VertexID");
-    for (int i = 0; i < 16; i++)
-        if (vp_uses_input(body, i)) s += "vec4 in_attr" + std::to_string(i) + ";\n";
-    return s;
-}
 
 VPInfo translate_vp(u32 start) {
     VPInfo info;
-#ifdef __EMSCRIPTEN__
     // Check if all constant accesses stay within the 26 active slots [256..271] U [458..467] without indirect A[0]
     // indexing (true for 84/84 VPs in shader_seed.bin): allows a 416-byte (512B-aligned) UBO instead of 7,488 B.
-    if (g_vc_ubo && !g_shader_vk) {
+    if (g_vc_ubo) {
         bool ok = true;
         for (u32 slot = start; slot < 512; slot++) {
             const u32* w = &vp_words[slot * 4];
@@ -328,7 +200,6 @@ VPInfo translate_vp(u32 start) {
         }
         info.compact_vc = ok;
     }
-#endif
     std::ostringstream body;
     for (u32 slot = start; slot < 512; slot++) {
         const u32* w = &vp_words[slot * 4];
@@ -432,49 +303,34 @@ VPInfo translate_vp(u32 start) {
         if (d3 & 1) break;   // last instruction
     }
     std::ostringstream src;
-    src << (g_shader_vk ? vk_header() : gl_shader_header);
-#ifndef __EMSCRIPTEN__
-    if (g_vtx_gpu) src << vp_fetch_glsl(body.str());
-    else
-#endif
-    for (int i = 0; i < 16; i++) src << "layout(location = " << i << ") in vec4 in_attr" << i << ";\n";
-    if (g_shader_vk)
-        src << "layout(std140, set = 0, binding = 0) uniform VC { vec4 C[468]; };\n"
-               "#define vtex0 g_tex[u_vslot[0]]\n#define vtex1 g_tex[u_vslot[1]]\n#define vtex2 g_tex[u_vslot[2]]\n#define vtex3 g_tex[u_vslot[3]]\n"
-               "layout(location = 0) out vec4 v_col0; layout(location = 1) out vec4 v_col1; layout(location = 2) out vec4 v_fog;\n"
-               "layout(location = 3) out vec4 v_tex[10];\n";
-    else {
-#ifdef __EMSCRIPTEN__
-        // A WebGL2 implementation can expose only 256 default vertex uniform vectors.
-        if (g_vc_ubo) {
-            if (info.compact_vc) src << "layout(std140) uniform VC_D { vec4 CD[16]; };\n" << kWebVcPDecl;
-            else src << "layout(std140) uniform VC_FULL { vec4 C[468]; };\n" << kWebVcPDecl;
-            src << "uniform sampler2D vtex0;\nuniform sampler2D vtex1;\nuniform sampler2D vtex2;\nuniform sampler2D vtex3;\n"
-                   "out vec4 v_col0; out vec4 v_col1; out vec4 v_fog; out vec4 v_tex[10];\n";
-        } else {
-            src << "uniform vec4 C[468];\n"
-                   "uniform sampler2D vtex0;\nuniform sampler2D vtex1;\nuniform sampler2D vtex2;\nuniform sampler2D vtex3;\n"
-                   "uniform vec4 u_vp_scale;\nuniform vec4 u_vp_offset;\nuniform vec4 u_surface;\n"
-                   "out vec4 v_col0; out vec4 v_col1; out vec4 v_fog; out vec4 v_tex[10];\n";
-        }
-#else
-        src << "uniform vec4 C[468];\n";
+    src << gl_shader_header;
+    const bool pull = g_vpull && info.compact_vc;
+    for (int i = 0; i < 16; i++)
+        src << "layout(location = " << i << ") in vec4 " << (pull ? "fixed" : "in_attr") << i << ";\n";
+    if (pull) src << "uniform sampler2D u_vertices; uniform ivec4 u_va[4];\n"
+                     "vec4 vertex_attr(int base, vec4 fallback) {\n"
+                     " if (base == 0) return fallback;\n"
+                     " int v = base - 1 + gl_VertexID;\n"
+                     " return texelFetch(u_vertices, ivec2(v & 4095, v >> 12), 0); }\n";
+    // A WebGL2 implementation can expose only 256 default vertex uniform vectors.
+    if (g_vc_ubo) {
+        if (info.compact_vc) src << "layout(std140) uniform VC_D { vec4 CD[16]; };\n" << kWebVcPDecl;
+        else src << "layout(std140) uniform VC_FULL { vec4 C[468]; };\n" << kWebVcPDecl;
         src << "uniform sampler2D vtex0;\nuniform sampler2D vtex1;\nuniform sampler2D vtex2;\nuniform sampler2D vtex3;\n"
+               "out vec4 v_col0; out vec4 v_col1; out vec4 v_fog; out vec4 v_tex[10];\n";
+    } else {
+        src << "uniform vec4 C[468];\n"
+               "uniform sampler2D vtex0;\nuniform sampler2D vtex1;\nuniform sampler2D vtex2;\nuniform sampler2D vtex3;\n"
                "uniform vec4 u_vp_scale;\nuniform vec4 u_vp_offset;\nuniform vec4 u_surface;\n"
                "out vec4 v_col0; out vec4 v_col1; out vec4 v_fog; out vec4 v_tex[10];\n";
-#endif
     }
     src << "void main() {\n";
+    if (pull) for (int i = 0; i < 16; i++)
+        src << " vec4 in_attr" << i << " = vertex_attr(u_va[" << i / 4 << "][" << i % 4 << "], fixed" << i << ");\n";
     {   // only the temporaries the program uses (zero-initialised arrays of 48/64 registers compiled very slowly)
         int nr = array_size(body.str(), "R", 1);
         src << " vec4 R[" << nr << "]; for (int i = 0; i < " << nr << "; i++) R[i] = vec4(0.0);\n";
     }
-#ifndef __EMSCRIPTEN__
-    if (g_vtx_gpu)
-        for (int i = 0; i < 16; i++)
-            if (vp_uses_input(body.str(), i))
-                src << " in_attr" << i << " = va_fetch(" << i << ");\n";
-#endif
     src << " vec4 O[32]; for (int i = 0; i < 32; i++) O[i] = vec4(0.0, 0.0, 0.0, 1.0);\n ivec4 A[2]; A[0] = ivec4(0); A[1] = ivec4(0);\n"
            " vec4 CC[2]; CC[0] = vec4(0.0); CC[1] = vec4(0.0);\n";
     src << body.str();
@@ -484,12 +340,9 @@ VPInfo translate_vp(u32 start) {
     src << " vec4 p = O[0];\n"
            " vec3 win = (p.xyz / p.w) * u_vp_scale.xyz + u_vp_offset.xyz;\n"
            " float y_top = u_surface.z > 0.5 ? -win.y : win.y;   // SHADER_WINDOW origin bottom: y measured upward\n"
-        << (g_shader_vk ? " vec3 ndc = vec3(win.x / u_surface.x * 2.0 - 1.0, 1.0 - y_top / u_surface.y * 2.0, win.z);\n gl_PointSize = 1.0;\n"
-                        : " vec3 ndc = vec3(win.x / u_surface.x * 2.0 - 1.0, 1.0 - y_top / u_surface.y * 2.0, win.z * 2.0 - 1.0);\n")
-        << " gl_Position = vec4(ndc * p.w, p.w);\n"
-#ifdef __EMSCRIPTEN__
+           " vec3 ndc = vec3(win.x / u_surface.x * 2.0 - 1.0, 1.0 - y_top / u_surface.y * 2.0, win.z * 2.0 - 1.0);\n"
+           " gl_Position = vec4(ndc * p.w, p.w);\n"
            " gl_PointSize = 1.0;\n"
-#endif
            " v_col0 = O[1]; v_col1 = O[2]; v_fog = O[5];\n"
            " for (int i = 0; i < 10; i++) v_tex[i] = O[7 + i];\n}\n";
     info.glsl = src.str();
@@ -545,6 +398,7 @@ std::string fp_src(u32 s, u32 attr, bool abs_flag, int const_idx, bool& uses_con
 }
 
 bool g_fp_stop_here = false;   // F1CE_FP_STOP applies to the program being translated (F1CE_FP_STOP_HASH)
+bool g_fast_fxc = false;       // Direct3D11/SwiftShader: branchless remap + vector depth compare (0 change on Metal)
 
 u64 g_fp_hash_cur = 0;   // hash of the program being translated (debug options by hash)
 FPInfo translate_fp(u32 ea, u32 shader_control, u32 cube_mask) {
@@ -724,43 +578,26 @@ FPInfo translate_fp(u32 ea, u32 shader_control, u32 cube_mask) {
     for (size_t i = 0; i < end_offs.size(); i++) body << "}\n";   // blocks that end with the program
     info.size = off;
     std::ostringstream src;
-    src << (g_shader_vk ? vk_header() : gl_shader_header);
+    src << gl_shader_header;
     // debug: F1CE_SHADER_SALT=<text> makes every program new to the disk cache (cold compile tests)
     if (const char* salt = getenv("F1CE_SHADER_SALT")) src << "// " << salt << "\n";
-    if (g_shader_vk) {
-        src << "layout(location = 0) in vec4 v_col0; layout(location = 1) in vec4 v_col1; layout(location = 2) in vec4 v_fog;\n"
-               "layout(location = 3) in vec4 v_tex[10];\n";
-        for (int i = 0; i < 16; i++) src << "#define tex" << i << ((cube_mask >> i) & 1 ? " g_cube[u_slot[" : " g_tex[u_slot[") << i << "]]\n";
-    } else {
-        src << "in vec4 v_col0; in vec4 v_col1; in vec4 v_fog; in vec4 v_tex[10];\n";
-#ifdef __EMSCRIPTEN__
-        if (g_vc_ubo) src << kWebVcPDecl;
-#endif
-        for (int i = 0; i < 16; i++) src << ((cube_mask >> i) & 1 ? "uniform samplerCube tex" : "uniform sampler2D tex") << i << ";\n";
-    }
+    src << "in vec4 v_col0; in vec4 v_col1; in vec4 v_fog; in vec4 v_tex[10];\n";
+    if (g_vc_ubo) src << kWebVcPDecl;
+    for (int i = 0; i < 16; i++) src << ((cube_mask >> i) & 1 ? "uniform samplerCube tex" : "uniform sampler2D tex") << i << ";\n";
     // u_tex_scale: 1/size for textures with unnormalized (texel) coordinates (format bit 0x40), else 1
-#ifdef __EMSCRIPTEN__
-    if (scaled_glsl() && !g_shader_vk && !g_vc_ubo) src << "uniform float u_ui_clamp;\n";
-#else
-    if (scaled_glsl() && !g_shader_vk) src << "uniform float u_ui_clamp;\n";
-#endif
-    if (!g_shader_vk) src << "uniform float u_tex_flip[16];\nuniform vec2 u_tex_scale[16];\n";
-    src << "vec2 tex_coord(vec2 c, int u) { c *= u_tex_scale[u]; return u_tex_flip[u] > 0.5 ? vec2(c.x, 1.0 - c.y) : c; }\n";
-    if (!g_shader_vk) src << "uniform float u_tex_depth[16];\n";
-#ifdef __EMSCRIPTEN__
-    src << "uniform float u_lod_bias[16];\n";
+    if (scaled_glsl() && !g_vc_ubo) src << "uniform float u_ui_clamp;\n";
+    src << "uniform float u_tex_flip[16];\nuniform vec2 u_tex_scale[16];\n"
+           "vec2 tex_coord(vec2 c, int u) { c *= u_tex_scale[u]; return u_tex_flip[u] > 0.5 ? vec2(c.x, 1.0 - c.y) : c; }\n"
+           "uniform float u_tex_depth[16];\n"
+           "uniform float u_lod_bias[16];\n";
     const char* lod_bias = ", u_lod_bias[u]";
     const char* aniso_lod_bias = ", u_lod_bias[u] + aniso_bias(tc, vec2(textureSize(t, 0)), u)";
-#else
-    const char* lod_bias = "";
-    const char* aniso_lod_bias = ", aniso_bias(tc, vec2(textureSize(t, 0)), u)";
-#endif
     src
            // TEXTURE_CONTROL1 remap: bits 2i..2i+1 = source (0 A, 1 R, 2 G, 3 B) of output i (0 A, 1 R, 2 G, 3 B),
            // bits 8+2i.. = 0 zero, 1 one, 2 the source; 0xaae4 is the identity
            // bits 16-19: TEXTURE_ADDRESS gamma (sRGB decode of R, G, B, A), bit 20: unsigned remap BIASED (x * 2 - 1),
            // applied to the fetched texel before the remap
-           << (g_shader_vk ? "" : "uniform float u_remap[16];\n") <<
+           << "uniform float u_remap[16];\n" <<
            "vec4 remap(vec4 v, int u) {\n"
            " int r = int(u_remap[u]), c = " << (aniso_forced() ? "(r >> 16) & 31" : "r >> 16") << "; r &= 0xFFFF;\n"
            " if (c != 0) {\n"
@@ -772,10 +609,18 @@ FPInfo translate_fp(u32 ea, u32 shader_control, u32 cube_mask) {
            "  if ((c & 16) != 0) v = v * 2.0 - 1.0;\n"
            " }\n"
            " if (r == 0xaae4) return v;\n"
+        << (g_fast_fxc ?
+           // Direct3D11/SwiftShader fast FXC dialect (141f6cb, ~10x faster FXC): vector selects instead of indexed temp array.
+           // Kept off on ANGLE/Metal so existing macOS shader caches remain bit-for-bit identical.
+           " vec4 s = vec4(v.a, v.r, v.g, v.b);\n"
+           " ivec4 sel = (ivec4(r) >> ivec4(0, 2, 4, 6)) & 3, op = (ivec4(r) >> ivec4(8, 10, 12, 14)) & 3;\n"
+           " vec4 o = mix(mix(s.xxxx, s.yyyy, equal(sel, ivec4(1))), mix(s.zzzz, s.wwww, equal(sel, ivec4(3))), greaterThan(sel, ivec4(1)));\n"
+           " return mix(o, vec4(op), lessThan(op, ivec4(2))).yzwx;\n"
+           :
            " vec4 s = vec4(v.a, v.r, v.g, v.b); vec4 o;\n"
            " for (int i = 0; i < 4; i++) { int op = (r >> (8 + 2 * i)) & 3; o[i] = op == 0 ? 0.0 : op == 1 ? 1.0 : s[(r >> (2 * i)) & 3]; }\n"
-           " return vec4(o.y, o.z, o.w, o.x);\n"
-           "}\n"
+           " return vec4(o.y, o.z, o.w, o.x);\n")
+        << "}\n"
         // anisotropic filtering (aniso_remap_bits): ratio of the pixel footprint's axes in texels, major^2 / area
         << (!aniso_forced() ? "" :
            "float aniso_bias(vec2 tc, vec2 size, int u) {\n"
@@ -786,10 +631,8 @@ FPInfo translate_fp(u32 ea, u32 shader_control, u32 cube_mask) {
            " float major2 = 0.5 * (s + sqrt(max(s * s - 4.0 * area * area, 0.0)));\n"
            " return clamp(log2(max(major2, 1e-12) / max(area, 1e-12)), 0.0, min(float(k), 1.5));\n"
            "}\n")
-        // (Vulkan: the sampler comes from the descriptor array inside, an array element is no function argument)
-        << (g_shader_vk ? "#define t g_tex[u_slot[u]]\nvec4 sample_unit_(vec4 c, int u, bool proj) {\n"
-                        : "vec4 sample_unit(sampler2D t, vec4 c, int u, bool proj) {\n")
-        << " vec3 p = proj ? c.xyz / c.w : c.xyz;\n";
+        << "vec4 sample_unit(sampler2D t, vec4 c, int u, bool proj) {\n"
+           " vec3 p = proj ? c.xyz / c.w : c.xyz;\n";
     // resolution scaling: draws without depth test (2D interface, full-screen passes) keep coordinates inside [0, 1]
     // half a texel from the edges. Their quads map textures 1:1 onto pixels: at native size every sample hits a
     // texel centre, at a higher scale the edge samples blended in the opposite edge of repeating textures (a
@@ -804,47 +647,70 @@ FPInfo translate_fp(u32 ea, u32 shader_control, u32 cube_mask) {
         src << " vec2 tc = tex_coord(p.xy, u);\n vec4 v = texture(t, tc" << aniso_lod_bias << ");\n";
     else
         src << " vec4 v = texture(t, tex_coord(p.xy, u)" << lod_bias << ");\n";
-    src << " int f = int(u_tex_depth[u]);\n"
-           " if (f == 0) return remap(v, u);\n"
-           " if (f == 9) {   // D24S8 zeta read with a colour format: A = d[23:16], R = d[15:8], G = d[7:0], B = stencil\n"
-           "  uint z = uint(v.r * 16777215.0 + 0.5);\n"
-           "  return remap(vec4(float((z >> 8) & 255u), float(z & 255u), 0.0, float(z >> 16)) / 255.0, u);\n"
-           " }\n"
-           " if (f == 12) return remap(vec4(v.b), u);   // B8 render target (stores blue) read as a B8 texture\n"
-           " float d = v.r, r = clamp(p.z, 0.0, 1.0); bool pass;\n"
-           " if (f == 10) return vec4(d); if (f == 11) return vec4(p.z);   // debug (F1CE_ZFUNC): stored depth / reference\n"
-           // linear filtering of a depth compare (f + 16) is percentage-closer filtering on the RSX: the four texels
-           // are compared, then the results are weighted bilinearly. Comparing the filtered depth spread wrong
-           // shadows along depth edges (dark smears around the wheels and suspension).
-           " if (f >= 16) {\n"
-           "  f -= 16;\n"
-           "  vec2 sz = vec2(textureSize(t, 0)), q = tex_coord(p.xy, u) * sz - 0.5, w = fract(q);\n"
-#ifdef __EMSCRIPTEN__
-           // Sample the centers at level zero so wrap modes and gather lane order are preserved.
-           "  vec2 b = (floor(q) + 0.5) / sz, d = 1.0 / sz;\n"
-           "  vec4 g = vec4(textureLod(t, b + vec2(0.0, d.y), 0.0).r, textureLod(t, b + d, 0.0).r,\n"
-           "                textureLod(t, b + vec2(d.x, 0.0), 0.0).r, textureLod(t, b, 0.0).r);\n"
-#else
-           "  vec4 g = textureGather(t, (floor(q) + 1.0) / sz, 0);   // (x0,y1) (x1,y1) (x1,y0) (x0,y0)\n"
-#endif
-           "  vec4 c;\n"
-           "  for (int i = 0; i < 4; i++) {\n"
-           "   float e = g[i]; bool ps;\n"
-           "   if (f == 1) ps = false; else if (f == 2) ps = e < r; else if (f == 3) ps = e == r;\n"
-           "   else if (f == 4) ps = e <= r; else if (f == 5) ps = e > r; else if (f == 6) ps = e != r;\n"
-           "   else if (f == 7) ps = e >= r; else ps = true;\n"
-           "   c[i] = ps ? 1.0 : 0.0;\n"
-           "  }\n"
-           "  return vec4(mix(mix(c.w, c.z, w.x), mix(c.x, c.y, w.x), w.y));\n"
-           " }\n"
-           // RSX texture depth compare is "stored FUNC reference" (the reverse of GL's ref-to-texture order); the GL
-           // order put the player car in its own shadow and darkened the whole race scene
-           " if (f == 1) pass = false; else if (f == 2) pass = d < r; else if (f == 3) pass = d == r;\n"
-           " else if (f == 4) pass = d <= r; else if (f == 5) pass = d > r; else if (f == 6) pass = d != r;\n"
-           " else if (f == 7) pass = d >= r; else pass = true;\n"
-           " return vec4(pass ? 1.0 : 0.0);\n"
-           "}\n";
-    if (g_shader_vk) src << "#undef t\n#define sample_unit(T, c, u, proj) sample_unit_(c, u, proj)\n";
+    if (g_fast_fxc) {
+        // Direct3D11/SwiftShader fast FXC dialect (141f6cb): one remap per fetch + masked vector depth compare.
+        src << " int f = int(u_tex_depth[u]);\n"
+               " if (f == 0 || f == 9 || f == 12) {\n"
+               "  if (f == 9) {   // D24S8 zeta read with a colour format: A = d[23:16], R = d[15:8], G = d[7:0], B = stencil\n"
+               "   uint z = uint(v.r * 16777215.0 + 0.5);\n"
+               "   v = vec4(float((z >> 8) & 255u), float(z & 255u), 0.0, float(z >> 16)) / 255.0;\n"
+               "  } else if (f == 12) v = vec4(v.b);   // B8 render target (stores blue) read as a B8 texture\n"
+               "  return remap(v, u);\n"
+               " }\n"
+               " float r = clamp(p.z, 0.0, 1.0);\n"
+               " if (f == 10) return vec4(v.r); if (f == 11) return vec4(p.z);   // debug (F1CE_ZFUNC): stored depth / reference\n"
+               " bool pcf = f >= 16; if (pcf) f -= 16;\n"
+               " vec4 e = vec4(v.r), w = vec4(0.0);\n"
+               " if (pcf) {\n"
+               "  vec2 sz = vec2(textureSize(t, 0)), q = tex_coord(p.xy, u) * sz - 0.5;\n"
+               "  vec2 b = (floor(q) + 0.5) / sz, d = 1.0 / sz;\n"
+               "  w.xy = fract(q);\n"
+               "  e = vec4(textureLod(t, b + vec2(0.0, d.y), 0.0).r, textureLod(t, b + d, 0.0).r,\n"
+               "           textureLod(t, b + vec2(d.x, 0.0), 0.0).r, textureLod(t, b, 0.0).r);\n"
+               " }\n"
+               " int fm = f >= 1 && f <= 7 ? f - 1 : 7;\n"
+               " vec4 k = vec4(lessThan(e, vec4(r))) * float(fm & 1) + vec4(equal(e, vec4(r))) * float((fm >> 1) & 1) +\n"
+               "          vec4(greaterThan(e, vec4(r))) * float(fm >> 2);\n"
+               " return pcf ? vec4(mix(mix(k.w, k.z, w.x), mix(k.x, k.y, w.x), w.y)) : k.xxxx;\n"
+               "}\n";
+    } else {
+        src << " int f = int(u_tex_depth[u]);\n"
+               " if (f == 0) return remap(v, u);\n"
+               " if (f == 9) {   // D24S8 zeta read with a colour format: A = d[23:16], R = d[15:8], G = d[7:0], B = stencil\n"
+               "  uint z = uint(v.r * 16777215.0 + 0.5);\n"
+               "  return remap(vec4(float((z >> 8) & 255u), float(z & 255u), 0.0, float(z >> 16)) / 255.0, u);\n"
+               " }\n"
+               " if (f == 12) return remap(vec4(v.b), u);   // B8 render target (stores blue) read as a B8 texture\n"
+               " float d = v.r, r = clamp(p.z, 0.0, 1.0); bool pass;\n"
+               " if (f == 10) return vec4(d); if (f == 11) return vec4(p.z);   // debug (F1CE_ZFUNC): stored depth / reference\n"
+               // linear filtering of a depth compare (f + 16) is percentage-closer filtering on the RSX: the four texels
+               // are compared, then the results are weighted bilinearly. Comparing the filtered depth spread wrong
+               // shadows along depth edges (dark smears around the wheels and suspension).
+               " if (f >= 16) {\n"
+               "  f -= 16;\n"
+               "  vec2 sz = vec2(textureSize(t, 0)), q = tex_coord(p.xy, u) * sz - 0.5, w = fract(q);\n"
+               // Sample the centers at level zero so wrap modes and gather lane order are preserved.
+               "  vec2 b = (floor(q) + 0.5) / sz, d = 1.0 / sz;\n"
+               "  vec4 g = vec4(textureLod(t, b + vec2(0.0, d.y), 0.0).r, textureLod(t, b + d, 0.0).r,\n"
+               "                textureLod(t, b + vec2(d.x, 0.0), 0.0).r, textureLod(t, b, 0.0).r);\n"
+               "  vec4 c;\n"
+               "  for (int i = 0; i < 4; i++) {\n"
+               "   float e = g[i]; bool ps;\n"
+               "   if (f == 1) ps = false; else if (f == 2) ps = e < r; else if (f == 3) ps = e == r;\n"
+               "   else if (f == 4) ps = e <= r; else if (f == 5) ps = e > r; else if (f == 6) ps = e != r;\n"
+               "   else if (f == 7) ps = e >= r; else ps = true;\n"
+               "   c[i] = ps ? 1.0 : 0.0;\n"
+               "  }\n"
+               "  return vec4(mix(mix(c.w, c.z, w.x), mix(c.x, c.y, w.x), w.y));\n"
+               " }\n"
+               // RSX texture depth compare is "stored FUNC reference" (the reverse of GL's ref-to-texture order); the GL
+               // order put the player car in its own shadow and darkened the whole race scene
+               " if (f == 1) pass = false; else if (f == 2) pass = d < r; else if (f == 3) pass = d == r;\n"
+               " else if (f == 4) pass = d <= r; else if (f == 5) pass = d > r; else if (f == 6) pass = d != r;\n"
+               " else if (f == 7) pass = d >= r; else pass = true;\n"
+               " return vec4(pass ? 1.0 : 0.0);\n"
+               "}\n";
+    }
     // Rain drops on the screen ("PostEffects: Rain Drops"): this program moves the image by 0.04 x the slope of a
     // 512x288 B8 water map that the SpuRainDroplet task writes as trails one texel wide. Read as they are, the steep
     // trail edges move the image by tens of pixels in hard-edged patches (posterised look). F1CE_RAIN_SMOOTH (default
@@ -865,11 +731,7 @@ FPInfo translate_fp(u32 ea, u32 shader_control, u32 cube_mask) {
            "uvec4 r_sel(uvec4 a, uvec4 b, vec4 m) {\n"
            " return uvec4(m.x > 0.5 ? b.x : a.x, m.y > 0.5 ? b.y : a.y, m.z > 0.5 ? b.z : a.z, m.w > 0.5 ? b.w : a.w);\n"
            "}\n";
-#ifdef __EMSCRIPTEN__
-    if (!g_shader_vk && !g_vc_ubo) src << "uniform vec4 u_fog;\n";
-#else
-    if (!g_shader_vk) src << "uniform vec4 u_fog;\n";
-#endif
+    if (!g_vc_ubo) src << "uniform vec4 u_fog;\n";
     src << "vec4 fog_value() {\n"
            " float x = v_fog.x, p0 = u_fog.y, p1 = u_fog.z, y; int m = int(u_fog.x);\n"
            " if (m >= 3) x = abs(x);   // *_ABS modes\n"
@@ -878,20 +740,10 @@ FPInfo translate_fp(u32 ea, u32 shader_control, u32 cube_mask) {
            " else y = exp(-pow(4.709 * (p1 * x + p0 - 1.5), 2.0));\n"
            " return vec4(v_fog.x, clamp(y, 0.0, 1.0), 0.0, 0.0);\n"
            "}\n";
-    if (g_shader_vk)
-        src << "layout(std140, set = 0, binding = 2) uniform FCB { vec4 FC[" << std::max(nconst, 1) << "]; };\n"
-               "const vec2 u_prog_id = vec2(0.0);\nlayout(location = 0) out vec4 frag_color;\n";
-    else {
-#ifdef __EMSCRIPTEN__
-        if (scaled_glsl() && !g_vc_ubo) src << "uniform vec2 u_res_scale;\n";
-        src << "uniform vec4 FC[" << std::max(nconst, 1) << "];\n"
-            << (g_vc_ubo ? "" : "uniform vec4 u_alpha_test;\n")
-            << "uniform vec2 u_prog_id;\nout vec4 frag_color;\n";
-#else
-        if (scaled_glsl()) src << "uniform vec2 u_res_scale;\n";
-        src << "uniform vec4 FC[" << std::max(nconst, 1) << "];\nuniform vec4 u_alpha_test;\nuniform vec2 u_prog_id;\nout vec4 frag_color;\n";
-#endif
-    }
+    if (scaled_glsl() && !g_vc_ubo) src << "uniform vec2 u_res_scale;\n";
+    src << "uniform vec4 FC[" << std::max(nconst, 1) << "];\n"
+        << (g_vc_ubo ? "" : "uniform vec4 u_alpha_test;\n")
+        << "uniform vec2 u_prog_id;\nout vec4 frag_color;\n";
     src << "void main() {\n vec4 CC[2]; CC[0] = vec4(0.0); CC[1] = vec4(0.0);\n vec4 fogc = fog_value();\n";
     // WPOS.w is the clip-space w on the RSX; gl_FragCoord.w is 1/w. The crowd impostors multiply a texture coordinate
     // by it to recover texel coordinates in their figure table: with 1/w they read texels near the origin (empty)
@@ -960,18 +812,7 @@ std::string shader_cache_dir() {
         std::string d = "shader_cache";
         if (const char* e = getenv("F1CE_CACHE_DIR"); e && *e) d = e;
         else {
-#ifdef _WIN32
-            // UTF-8 like every other path: the ANSI name of a folder such as "Další hry" is not valid UTF-8 and
-            // made u8path() below throw (uncaught: exit 0xC0000409 at the first frame)
-            wchar_t path[MAX_PATH];
-            DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-            std::string s = n && n < MAX_PATH ? PATH_STR(std::filesystem::path(std::wstring(path, n))) : std::string();
-#elif defined(__EMSCRIPTEN__)
             std::string s = "/ps3_data/dev_hdd0/fce/";   // the browser: kept in IndexedDB with the saves (pre_web.js)
-#else
-            std::error_code ec;
-            std::string s = std::filesystem::read_symlink("/proc/self/exe", ec).string();
-#endif
             size_t slash = s.find_last_of("\\/");
             if (slash != std::string::npos) d = s.substr(0, slash + 1) + "shader_cache";
         }
@@ -988,19 +829,23 @@ u64 hash_words(const u32* p, size_t n, u64 h) {
 }
 
 // hashes the FP instructions only (inline constants excluded so constant changes reuse the shader)
-u64 hash_fp(u32 ea, u32& size_out) {
+u64 hash_fp(u32 ea, u32& size_out, u32* tex_used_out) {
     u64 h = 1469598103934665603ull;
-    u32 off = 0;
+    u32 off = 0, used = 0;
     for (int guard = 0; guard < 2048; guard++) {
         u32 w[4];
         for (int i = 0; i < 4; i++) w[i] = fp_word(ea + off + i * 4);
         h = hash_words(w, 4, h);
+        const u32 op = ((w[0] >> 24) & 0x3F) | (((w[2] >> 31) & 1) << 6);
+        if (op == 0x17 || op == 0x18 || op == 0x19 || op == 0x2F || op == 0x31)
+            used |= 1u << ((w[0] >> 17) & 0xF);
         off += 16;
         bool uses_const = (w[1] & 3) == 2 || (w[2] & 3) == 2 || (w[3] & 3) == 2;
         if (uses_const) off += 16;
         if (w[0] & 1) break;
     }
     size_out = off;
+    if (tex_used_out) *tex_used_out = used;
     return h;
 }
 
@@ -1035,11 +880,22 @@ void db_record_pipe(const PipeRecord& r) {
     if (FILE* f = fopen_u8((shader_cache_dir() + "/programs.bin").c_str(), "ab")) { fwrite(&r, sizeof(r), 1, f); fclose(f); }
 }
 
+std::atomic<u32> g_scene_tag{0};
+std::map<u64, std::vector<u32>> g_db_tags;
+std::set<u64> g_db_tag_keys;
+static u64 tag_key(u64 vh, u64 fh, u32 tag) { return (vh * 31 + fh) ^ ((u64)tag * 0x9E3779B97F4A7C15ull); }
+void db_record_tag(u64 vh, u64 fh, u32 tag) {
+    if (!g_db_loaded || !g_db_tag_keys.insert(tag_key(vh, fh, tag)).second) return;
+    const TagRecord r{TAG_MAGIC, tag, {}, vh, fh};
+    if (FILE* f = fopen_u8((shader_cache_dir() + "/programs.bin").c_str(), "ab")) { fwrite(&r, sizeof(r), 1, f); fclose(f); }
+}
+
 std::vector<ProgEntry> load_program_db() {
     g_db_loaded = true;
     std::vector<ProgEntry> entries;
     FILE* f = fopen_u8((shader_cache_dir() + "/programs.bin").c_str(), "rb");
     if (!f) { LOG_I("rsx: no program database yet (shader_cache/programs.bin)"); return entries; }
+    std::map<u64, u64> fh_remap;
     for (;;) {
         ProgEntry e;
         if (fread(&e.r, sizeof(e.r), 1, f) != 1) break;
@@ -1049,13 +905,51 @@ std::vector<ProgEntry> load_program_db() {
             if (g_db_pipe_keys.insert(hash_words(reinterpret_cast<const u32*>(&pr), sizeof(pr) / 4)).second) g_db_pipes.push_back(pr);
             continue;
         }
+        if (e.r.magic == TAG_MAGIC) {
+            TagRecord tr;
+            memcpy(&tr, &e.r, sizeof(tr));
+            if (g_db_tag_keys.insert(tag_key(tr.vh, tr.fh, tr.tag)).second) g_db_tags[tr.vh * 31 + tr.fh].push_back(tr.tag);
+            continue;
+        }
         if (e.r.magic != PROG_MAGIC || e.r.vp_start + e.r.vp_len > 512 || e.r.fp_size > 65536) break;
         e.vp.resize((size_t)e.r.vp_len * 4);
         e.fp.resize(e.r.fp_size);
         if (fread(e.vp.data(), 4, e.vp.size(), f) != e.vp.size() || fread(e.fp.data(), 1, e.fp.size(), f) != e.fp.size()) break;
+        // Canonicalize cube_mask against tex_used so old seed entries with unused cube units collapse into their base program.
+        if (e.r.cube_mask) {
+            g_fp_override = e.fp.data(); g_fp_override_ea = e.r.fp_ea; g_fp_override_size = e.r.fp_size;
+            u32 sz_chk = 0, used_tex = 0;
+            const u64 base_fh = hash_fp(e.r.fp_ea, sz_chk, &used_tex) ^ ((u64)(e.r.shader_control & 0x4E) << 56);
+            g_fp_override = nullptr;
+            const u32 eff_cube = e.r.cube_mask & used_tex;
+            if (eff_cube != e.r.cube_mask) {
+                const u64 old_fh = e.r.fh;
+                e.r.cube_mask = eff_cube;
+                e.r.fh = eff_cube ? (base_fh ^ ((u64)eff_cube * 0x9E3779B97F4A7C15ull)) : base_fh;
+                fh_remap[old_fh] = e.r.fh;
+            }
+        }
         if (g_db_keys.insert(e.r.vh * 31 + e.r.fh).second) entries.push_back(std::move(e));
     }
     fclose(f);
+    if (!fh_remap.empty()) {
+        // Carry scene tags and pipeline warm records over from deduplicated unused-cube entries to their canonical program.
+        for (auto& pr : g_db_pipes) {
+            if (auto it = fh_remap.find(pr.fh); it != fh_remap.end()) pr.fh = it->second;
+        }
+        std::map<u64, std::vector<u32>> merged_tags;
+        for (auto& [k, tags] : g_db_tags) {
+            u64 dst_k = k;
+            for (const auto& [old_fh, new_fh] : fh_remap) {
+                // tags map key is vh*31 + fh; recover vh*31 + new_fh when (k - old_fh) matches an entry
+                const u64 cand = k - old_fh + new_fh;
+                if (g_db_keys.count(cand)) { dst_k = cand; break; }
+            }
+            auto& v = merged_tags[dst_k];
+            for (u32 t : tags) if (std::find(v.begin(), v.end(), t) == v.end()) v.push_back(t);
+        }
+        g_db_tags = std::move(merged_tags);
+    }
     return entries;
 }
 
@@ -1175,46 +1069,6 @@ void index_minmax(const u32* p, u32 n, u32& lo, u32& hi) {
 // Block heaps: raw vertex data (vertex pulling) and converted index lists that stay for several frames. Blocks are
 // never rewritten: changed data gets a new block and the old one is reused only after the GPU finished the frame
 // that freed it.
-void heap_insert_free(BlockHeap& h, u32 off, u32 size) {   // with coalescing of neighbours
-    auto next = h.free_off.lower_bound(off);
-    if (next != h.free_off.end() && next->first == off + size) {
-        size += next->second;
-        h.free_size.erase({next->second, next->first});
-        next = h.free_off.erase(next);
-    }
-    if (next != h.free_off.begin()) {
-        auto prev = std::prev(next);
-        if (prev->first + prev->second == off) {
-            h.free_size.erase({prev->second, prev->first});
-            off = prev->first;
-            size += prev->second;
-            h.free_off.erase(prev);
-        }
-    }
-    h.free_off[off] = size;
-    h.free_size.emplace(size, off);
-}
-
-// a block of `bytes` in the heap (offset), ~0u when full
-u32 heap_alloc(BlockHeap& h, u32 bytes) {
-    bytes = (bytes + BlockHeap::ALIGN - 1) & ~(BlockHeap::ALIGN - 1);
-    auto it = h.free_size.lower_bound({bytes, 0u});
-    if (it == h.free_size.end()) { h.failed++; return ~0u; }
-    u32 off = it->second, size = it->first;
-    h.free_size.erase(it);
-    h.free_off.erase(off);
-    if (size > bytes) heap_insert_free(h, off + bytes, size - bytes);
-    h.used += bytes;
-    return off;
-}
-
-void heap_free(BlockHeap& h, u32 off, u32 bytes) {
-    if (off == ~0u) return;
-    bytes = (bytes + BlockHeap::ALIGN - 1) & ~(BlockHeap::ALIGN - 1);
-    h.pending.push_back({g_frame, off, bytes});
-    h.used -= bytes;
-}
-
 u32 morton(u32 x, u32 y, u32 log_w, u32 log_h) {
     // RSX swizzle: interleave x/y bits while both have bits left, then the remaining bits of the larger one
     u32 off = 0, shift = 0;
@@ -1304,11 +1158,7 @@ u32 tex_levels_dropped(u32 w, u32 h, u32 levels, u32 fmt, bool main_mem) {
     return d;
 }
 static float aniso_want() {
-#ifdef __EMSCRIPTEN__
     static const float v = getenv("F1CE_ANISO") ? (float)std::clamp(atoi(getenv("F1CE_ANISO")), 0, 16) : 16.0f;
-#else
-    static const float v = getenv("F1CE_ANISO") ? (float)std::clamp(atoi(getenv("F1CE_ANISO")), 0, 16) : 0.0f;
-#endif
     return v;
 }
 bool aniso_forced() { return aniso_want() > 1.0f; }
@@ -1364,37 +1214,7 @@ float half_to_float(u16 h) {
 }
 
 // ------------------------------------------------------------------ auxiliary shaders
-// texture decode compute shader: the part after the declarations and rd8()
-const char* tex_decode_glsl() {
-    return
-        "uint rd16(int a) { return (rd8(a) << 8) | rd8(a + 1); }\n"
-        "uint rd32(int a) { return (rd16(a) << 16) | rd16(a + 2); }\n"
-        "uint morton(uint x, uint y, int lw, int lh) {   // as morton() on the CPU\n"
-        " uint off = 0u; int shift = 0;\n"
-        " while (lw > 0 || lh > 0) {\n"
-        "  if (lw > 0) { off |= (x & 1u) << shift; shift++; x >>= 1; lw--; }\n"
-        "  if (lh > 0) { off |= (y & 1u) << shift; shift++; y >>= 1; lh--; }\n"
-        " }\n"
-        " return off;\n"
-        "}\n"
-        "void main() {\n"
-        " ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
-        " if (p.x >= u_lvl.y || p.y >= u_lvl.z) return;\n"
-        " int bpp = u_lay.z;\n"
-        " int texel = u_lay.x != 0 ? p.y * u_lay.y + p.x * bpp : int(morton(uint(p.x), uint(p.y), u_lay.w & 255, u_lay.w >> 8)) * bpp;\n"
-        " int a = u_lvl.x + texel, f = u_lvl.w;\n"
-        " uvec4 c;   // r g b a\n"
-        " if (f == 0x81) { uint v = rd8(a); c = uvec4(v); }\n"
-        " else if (f == 0x83) { uint v = rd16(a); c = uvec4((v >> 8) & 15u, (v >> 4) & 15u, v & 15u, (v >> 12) & 15u) * 17u; }\n"
-        " else if (f == 0x82) { uint v = rd16(a); c = uvec4(((v >> 10) & 31u) * 255u / 31u, ((v >> 5) & 31u) * 255u / 31u, (v & 31u) * 255u / 31u, (v >> 15) != 0u ? 255u : 0u); }\n"
-        " else if (f == 0x84) { uint v = rd16(a); c = uvec4(((v >> 11) & 31u) * 255u / 31u, ((v >> 5) & 63u) * 255u / 63u, (v & 31u) * 255u / 31u, 255u); }\n"
-        " else if (f == 0x8B) { uint v = rd16(a); c = uvec4(v >> 8, v >> 8, v & 255u, v & 255u); }\n"
-        " else { uint v = rd32(a); c = uvec4((v >> 16) & 255u, (v >> 8) & 255u, v & 255u, v >> 24); }   // A8R8G8B8 and the rest\n"
-        " imageStore(u_dst, p, vec4(c) / 255.0);\n"
-        "}\n";
-}
-// presentation fragment shader: the part after the declarations (u_src, u_p, u_win, u_gamma, o). A negative u_win.w maps
-// a window whose y runs against the image's (Vulkan).
+// presentation fragment shader: the part after the declarations (u_src, u_p, u_win, u_gamma, o).
 const char* present_glsl() {
     return
             "vec3 tap(vec2 uv) { return textureLod(u_src, uv, u_p.x).rgb; }\n"

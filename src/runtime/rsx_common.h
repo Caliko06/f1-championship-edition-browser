@@ -6,6 +6,7 @@
 #include <set>
 #include "ppu_runtime.h"
 
+#include <atomic>
 #include <cstddef>
 #include <deque>
 #include <map>
@@ -40,9 +41,6 @@ bool scaled_glsl();
 // physical pixels of a guest length; every size and edge goes through this, so they agree at a fractional scale
 FORCE_INLINE u32 scaled(u32 v, float k) { return (u32)(v * k + 0.5f); }
 FORCE_INLINE s32 scaled_s(s32 v, float k) { return (s32)floorf(v * k + 0.5f); }
-// label of the start-up progress bar as window rectangles (pixels, top-left origin), above the line at y = bar_top
-struct TextRect { s32 x, y, w, h; };
-std::vector<TextRect> progress_label(double frac, const char* what, s32 ww, s32 wh, s32 bar_top);
 
 extern u64 g_frame;
 bool trace_on(long long first);
@@ -54,8 +52,6 @@ extern const u32 g_watch_fp;
 extern u32 g_prim;
 struct Range { u32 first, count; };
 extern std::vector<Range> g_array_ranges, g_index_ranges;
-extern std::vector<u32> g_inline;
-extern bool g_vtx_gpu;
 
 // ------------------------------------------------------------------ microcode translators
 struct VPInfo { std::string glsl; u32 outputs_used = 0; bool compact_vc = false; };
@@ -97,7 +93,7 @@ extern bool g_fp_stop_here;   // F1CE_FP_STOP applies to the program being trans
 extern u64 g_fp_hash_cur;     // hash of the program being translated (debug options by hash)
 
 u64 hash_words(const u32* p, size_t n, u64 h = 1469598103934665603ull);
-u64 hash_fp(u32 ea, u32& size_out);
+u64 hash_fp(u32 ea, u32& size_out, u32* tex_used_out = nullptr);
 std::string shader_cache_dir();
 
 // ------------------------------------------------------------------ program database (see rsx_common.cpp)
@@ -114,6 +110,16 @@ constexpr u32 PIPE_MAGIC = 0x46315053;   // "SP1F"
 static_assert(sizeof(PipeRecord) == sizeof(ProgRecord));
 extern std::vector<PipeRecord> g_db_pipes;   // the pipelines of the database (filled by load_program_db)
 void db_record_pipe(const PipeRecord& r);    // appended to the database when not in it
+// the scene a program was drawn in: 0 = the menus before any track, else a hash of the track's folder (hle_frontend.cpp
+// frontend_file_opened). One record per program and scene, no body. The prelink links a scene's programs when the scene
+// starts (the menus at the first picture, a track while its loading screen shows): a menus + one race session draws
+// 144 of the 380 seed programs, 142 of them after the track file (Silverstone, 2026-12-18)
+struct TagRecord { u32 magic, tag, pad[6]; u64 vh, fh; };
+constexpr u32 TAG_MAGIC = 0x46314754;   // "TG1F"
+static_assert(sizeof(TagRecord) == sizeof(ProgRecord));
+extern std::atomic<u32> g_scene_tag;   // set by the frontend thread, read by the renderer at flips
+extern std::map<u64, std::vector<u32>> g_db_tags;   // program key (vh * 31 + fh) -> scenes (filled by load_program_db)
+void db_record_tag(u64 vh, u64 fh, u32 tag);   // appended to the database when not in it
 
 // ------------------------------------------------------------------ hashes and small helpers
 u64 hash_range(const u8* p, u32 bytes, u32 step);
@@ -163,43 +169,14 @@ inline bool srgb_output() {
     return (reg(0x1FEC) & 1) && f != 11 && f != 12 && f != 13 && !off;
 }
 
-// Block heaps: raw vertex data (vertex pulling) and converted index lists that stay for several frames. Blocks are
-// never rewritten: changed data gets a new block and the old one is reused only after the GPU finished the frame
-// that freed it.
-struct BlockHeap {
-    static constexpr u32 ALIGN = 256;
-    u32 size = 0;
-    u32 buf = 0, tex = 0, ring_tex = 0;       // (OpenGL objects)
-    u8* ptr = nullptr;                        // persistently mapped (index arena)
-    std::map<u32, u32> free_off;              // offset -> size
-    std::set<std::pair<u32, u32>> free_size;  // size, offset
-    struct Pending { u64 frame; u32 off, size; };
-    std::deque<Pending> pending;              // freed blocks waiting for their frame's fence
-    std::deque<std::pair<u64, void*>> fences;   // end-of-frame fences (OpenGL)
-    u64 done_frame = 0;                       // the GPU finished every frame up to this one
-    u32 used = 0, failed = 0;
-};
-void heap_insert_free(BlockHeap& h, u32 off, u32 size);
-u32 heap_alloc(BlockHeap& h, u32 bytes);
-void heap_free(BlockHeap& h, u32 off, u32 bytes);
-
 // ------------------------------------------------------------------ 2D engine, the parts on guest memory
 bool method_2d_inline(u32 sub, u32 mm, u32 arg);     // NV308A; true when handled
 struct Nv0039 { u32 src, dst, len, lines; bool src_main, dst_main; };
 bool nv0039_transfer(u32 sub, u32 mm, Nv0039& x);    // NV0039 BUFFER_NOTIFY: true after the memory copy
 
-const char* tex_decode_glsl();
 const char* present_glsl();
 
-// Vulkan dialect of the translators: the same programs with their uniforms in buffers, sampled through descriptor
-// arrays. Set before translating; off, the output is what the OpenGL renderer has always compiled.
-extern bool g_shader_vk;
+extern bool g_vpull;
 extern bool g_vc_ubo;   // WebGL: vertex program constants in a uniform block (the GPU has too few default uniforms)
-struct VkDrawParams {   // layout(scalar) block DRAW in the translated programs
-    float vp_scale[4], vp_offset[4], surface[4], alpha_test[4], fog[4];
-    float res_scale[2], ui_clamp, pad;
-    int va[64];
-    float tex_flip[16], tex_scale[32], tex_depth[16], remap[16];
-    int slot[16], vslot[4];   // descriptor array index of each texture unit / vertex texture unit
-};
+extern bool g_fast_fxc; // Direct3D11/SwiftShader: branchless remap/depth-compare dialect (~10x faster FXC, 0 Metal change)
 }  // namespace rsx

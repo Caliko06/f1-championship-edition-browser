@@ -4,8 +4,11 @@
     python3 tools/doctor.py [--strict]
 """
 
-import argparse, json, os, re, shutil, subprocess, sys
+import argparse, concurrent.futures, json, os, re, shutil, subprocess, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_stamp
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY, SITE_DIR = ROOT / "deploy", ROOT / "build-wasm-web" / "site"
@@ -93,20 +96,19 @@ def check_site():
     if not SITE_DIR.is_dir():
         return [("FAIL", "site/", f"{SITE_DIR.relative_to(ROOT)} missing", "make build")]
     online_src = bool(list((ROOT / "src" / "generated_online").glob("ppu_*.cpp")))
+    st = build_stamp.site_status(ROOT, SITE_DIR)
+    eng = st["engine_head"]
     newest_src = max(
         (
             p.stat().st_mtime
-            for p in (ROOT / "src").rglob("*")
-            if p.is_file()
-            and "__pycache__" not in p.parts
-            and (
-                (p.parent == ROOT / "src" and p.name == "CMakeLists.txt")
-                or ("runtime" in p.parts)
-                or ("wasm" in p.parts and p.name != "index.html")
-            )
+            for rel in build_stamp.WASM_INPUTS
+            for p in ((ROOT / rel,) if (ROOT / rel).is_file() else (ROOT / rel).rglob("*") if (ROOT / rel).is_dir() else ())
+            if p.is_file() and "__pycache__" not in p.parts
         ),
         default=0,
     )
+    html_src = ROOT / "src" / "wasm" / "index.html"
+    html_src_mtime = html_src.stat().st_mtime if html_src.is_file() else 0
     out = []
     for name, req, hint in [
         ("index.html", True, "make build"), ("f1ce.js", True, "make build"),
@@ -117,14 +119,35 @@ def check_site():
     ]:
         p = SITE_DIR / name
         if p.is_file() and p.stat().st_size > 0:
-            stale = name.endswith(".wasm") and p.stat().st_mtime < newest_src
-            br = SITE_DIR / f"{name}.br"
-            if name.endswith(".wasm") and br.is_file() and int(br.stat().st_mtime) < int(p.stat().st_mtime):
-                out.append(("FAIL", f"site/{name}.br", "stale .br older than .wasm (Worker would serve old wasm!)", f"rm -f {br.relative_to(ROOT)}"))
-            if stale:
-                out.append(("WARN", f"site/{name}", f"{fmt_size(p.stat().st_size)} (older than src/)", "make build"))
-            else:
-                out.append(("OK", f"site/{name}", fmt_size(p.stat().st_size), ""))
+            sz = p.stat().st_size
+            if name == "index.html":
+                notes = []
+                if html_src_mtime and p.stat().st_mtime < html_src_mtime:
+                    notes.append("older than src/wasm/index.html")
+                page_stamp = st["page"]
+                if page_stamp != eng or page_stamp.endswith("+dirty"):
+                    notes.append(f"stamp={page_stamp} vs engine={eng}")
+                if notes:
+                    out.append(("WARN", f"site/{name}", f"{fmt_size(sz)} ({'; '.join(notes)})", "make build"))
+                else:
+                    out.append(("OK", f"site/{name}", f"{fmt_size(sz)} (stamp={page_stamp})", ""))
+                continue
+            if name.endswith(".wasm"):
+                br = SITE_DIR / f"{name}.br"
+                if br.is_file() and int(br.stat().st_mtime) < int(p.stat().st_mtime):
+                    out.append(("FAIL", f"site/{name}.br", "stale .br older than .wasm (Worker would serve old wasm!)", f"rm -f {br.relative_to(ROOT)}"))
+                wst = st["wasms"].get(name, "none")
+                notes = []
+                if wst != eng or wst.endswith("+dirty"):
+                    notes.append(f"stamp={wst} vs engine={eng}")
+                if p.stat().st_mtime < newest_src:
+                    notes.append("older than src/")
+                if notes:
+                    out.append(("WARN", f"site/{name}", f"{fmt_size(sz)} ({'; '.join(notes)})", "make build"))
+                else:
+                    out.append(("OK", f"site/{name}", f"{fmt_size(sz)} (stamp={wst})", ""))
+                continue
+            out.append(("OK", f"site/{name}", fmt_size(sz), ""))
         else:
             out.append(("FAIL" if req else "WARN", f"site/{name}", "missing or empty", hint))
     if not (SITE_DIR / "PS3_GAME" / "PARAM.SFO").is_file():
@@ -150,7 +173,11 @@ def main():
     p.add_argument("--strict", action="store_true", help="treat WARN as FAIL")
     args = p.parse_args()
 
-    checks = [check_tool(*t) for t in TOOLS] + [check_wrangler(), check_disc(), check_generated()] + check_site()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(TOOLS) + 1) as pool:
+        tool_futs = [pool.submit(check_tool, *t) for t in TOOLS]
+        wrangler_fut = pool.submit(check_wrangler)
+        disc_res, gen_res, site_res = check_disc(), check_generated(), check_site()
+        checks = [f.result() for f in tool_futs] + [wrangler_fut.result(), disc_res, gen_res] + site_res
     fails = warns = 0
     for status, name, detail, fix in checks:
         print(f"[{status:4s}] {name:20s} {detail}")

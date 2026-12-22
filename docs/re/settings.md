@@ -14,7 +14,7 @@ Runs: `bash tools/qa.sh <steps>` (functional, `F1CE_AI_DRIVE` only where stated)
 
 - **V** `MEN_SL_D` (Screen Layout: DASHBOARD) is `Menu.mDashboard`, its `setGetFunction` is `game.huddashboard`, and the
   three values map to `game.huddashboardnone`, `game.huddashboardassists`, `game.huddashboardfull`
-  (`python3 src/tools/luadis.py <disc>/offline.wad Options/ScreenLayout.lua`).
+  (`python3 tools/luadis.py <disc>/offline.wad Options/ScreenLayout.lua`).
 - **V** Driving Aids rows are the same shape: `game.stabilitycontrol`, `game.steeringassistance`,
   `game.brakingassistance`, `game.spinrecovery`, `game.antilockbrakes`, `game.gearboxmode`, and the visual aid is
   `game.virtualracingline` + `game.braketurnapexmarkers` (`Options/DrivingAids.lua`).

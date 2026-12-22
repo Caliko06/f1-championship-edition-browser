@@ -5,11 +5,14 @@
                              [--skip-upload] [--skip-worker] [--skip-verify] [--no-browser]
                              [--set-visibility public|private] [--origin URL]
 """
-import argparse, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, contextlib, io, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy"
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
+import build_stamp
 CRED_FILE = Path(os.environ.get("FCE_CRED_FILE", str(Path.home() / ".config/cloudflare/credentials.env")))
 _DEFAULT_KEY = Path.home() / ".config/cloudflare/site.key"
 KEY_FILE = Path(os.environ.get("FCE_KEY_FILE", str(_DEFAULT_KEY)))
@@ -23,9 +26,14 @@ STAMP_PAGE = re.compile(rb'<meta name="fce-build" content="([^"]*)"')
 STAMP_WASM = re.compile(rb'fce-build=([0-9a-f]+(?:\+dirty)?|nogit)')
 stamp_of = lambda data, rx: (m.group(1).decode() if (m := rx.search(data)) else "none")
 
-say = lambda line="": print(line, flush=True)
+QUIET = False
+say = lambda line="": None if QUIET else print(line, flush=True)
 step = lambda name: say(f"\n== {name}")
-die = lambda msg: (say(f"\nFAILED: {msg}"), sys.exit(1))
+
+
+def die(msg):
+    print(f"\nFAILED: {msg}", flush=True)
+    sys.exit(1)
 
 
 def wrangler_cmd(require=True):
@@ -44,6 +52,7 @@ def run(cmd, cwd=None, stdin=None, quiet=False):
         detail = (res.stderr or res.stdout).strip().splitlines()
         say(f"    exit {res.returncode}: {detail[-1] if detail else 'no output'}")
     return res
+
 
 
 def load_env():
@@ -84,7 +93,20 @@ def wire_credentials(dry):
         die("credentials missing: " + ", ".join(missing))
 
 
-def preflight(args):
+def _wasm_input_mtime():
+    newest = 0.0
+    for rel in build_stamp.WASM_INPUTS:
+        p = ROOT / rel
+        if p.is_file():
+            newest = max(newest, p.stat().st_mtime)
+        elif p.is_dir():
+            for child in p.rglob("*"):
+                if child.is_file() and "__pycache__" not in child.parts:
+                    newest = max(newest, child.stat().st_mtime)
+    return newest
+
+
+def preflight(args, dry=False):
     step("preflight")
     mpath = args.site / MANIFEST
     if not (args.site / "index.html").exists():
@@ -94,7 +116,7 @@ def preflight(args):
     files = (json.loads(mpath.read_text(encoding="utf-8")).get("files") or {})
     if not files:
         die(f"{mpath} lists no files")
-    newest_src = max((p.stat().st_mtime for p in (ROOT / "src").rglob("*") if p.is_file()), default=0)
+    newest_src = _wasm_input_mtime()
     shell_files = [p for p in args.site.iterdir() if p.is_file()]
     say(f"  worker            {cfg_val('name', 'fce')}  private={'yes' if is_private() else 'no'}")
     say(f"  bucket            {args.bucket}\n  artifact root     {args.site}")
@@ -109,14 +131,22 @@ def preflight(args):
             say(f"  {name:17s} {p.stat().st_size / (1 << 20):.1f} MiB, {'OLDER than src/ (pass --build)' if stale else 'newer than src/'}")
         elif name == "f1ce_online.wasm":
             say(f"  {name:17s} MISSING from {args.site}")
-    git = lambda *a: subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True).stdout.strip()
-    head = git("rev-parse", "--short=12", "HEAD") + ("+dirty" if git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no") else "")
-    page = stamp_of((args.site / "index.html").read_bytes(), STAMP_PAGE)
-    wasms = {n: stamp_of((args.site / n).read_bytes(), STAMP_WASM) for n in ("f1ce.wasm", "f1ce_online.wasm") if (args.site / n).exists()}
-    say(f"  build stamp       page {page}, " + ", ".join(f"{n} {v}" for n, v in wasms.items()) + f"; checkout {head}")
-    if {page, *wasms.values()} != {head}:
-        say("  WARNING           the staged site is not one build of the checked-out commit (rebuild: --build)")
-    return files
+    eng = build_stamp.engine_stamp(ROOT)
+    page = build_stamp.stamp_of_html(args.site / "index.html")
+    wasms = {n: build_stamp.stamp_of_wasm(args.site / n) for n in ("f1ce.wasm", "f1ce_online.wasm") if (args.site / n).exists()}
+    say(f"  build stamp       page {page}, " + ", ".join(f"{n} {v}" for n, v in wasms.items()) + f"; engine {eng}")
+    if {page, *wasms.values()} != {eng}:
+        msg = "the staged site is not one build of the engine commit (rebuild: --build)"
+        if not dry:
+            die(msg)
+        say(f"  WARNING           {msg}")
+        stamp_note = f"WARN: mismatch vs engine={eng}"
+    elif eng.endswith("+dirty"):
+        say(f"  WARNING           engine inputs have uncommitted changes ({eng})")
+        stamp_note = f"WARN: dirty ({eng})"
+    else:
+        stamp_note = "ok"
+    return files, {"page": page, "wasms": wasms, "engine_head": eng, "note": stamp_note}
 
 
 def build(args, dry):
@@ -206,10 +236,33 @@ def upload(args, dry):
         cmd += ["--disc", str(disc.resolve())]
     if dry:
         say("  would run: " + " ".join(cmd))
-        plan = subprocess.run(cmd + ["--dry-run"], cwd=ROOT, capture_output=True, text=True)
-        if plan.returncode != 0:
-            die("upload dry-run failed:\n" + plan.stdout + plan.stderr)
-        return say("\n".join("  | " + l for l in (plan.stdout + plan.stderr).splitlines() if l.strip()))
+        if str(DEPLOY) not in sys.path:
+            sys.path.insert(0, str(DEPLOY))
+        import upload as upload_mod
+        manifest_path = args.site / MANIFEST
+        u_disc = disc.resolve() if disc.exists() else upload_mod.default_disc_path()
+        for path, what in ((args.site, "site directory"), (u_disc, "disc directory"), (manifest_path, "manifest")):
+            if not path.exists():
+                die(f"upload dry-run failed: upload: {what} not found: {path}")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            die(f"upload dry-run failed: cannot read {manifest_path}: {error}")
+        u_args = argparse.Namespace(
+            site=args.site, disc=u_disc, manifest=manifest_path,
+            bucket=args.bucket, only=args.only, transfers=args.transfers,
+            verify=True, dry_run=True,
+        )
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                plans = upload_mod.plan_all(u_args, manifest, manifest_path)
+                upload_mod.print_plan(plans, u_args, manifest_path)
+                print("\ndry run: nothing was uploaded, nothing was deployed")
+        except SystemExit as exc:
+            die(f"upload dry-run failed: {exc}")
+        say("\n".join("  | " + l for l in buf.getvalue().splitlines() if l.strip()))
+        return sum(len(p.entries) for p in plans), sum(p.bytes for p in plans)
     before = fingerprint(args.site)
     if run(cmd, cwd=ROOT, quiet=True).returncode != 0:
         die("upload failed")
@@ -217,6 +270,7 @@ def upload(args, dry):
     moved = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
     if moved:
         die(f"the artifact changed during the upload ({', '.join(moved)}); let the build settle and re-run deploy.py")
+    return None
 
 
 def default_origin():
@@ -339,7 +393,7 @@ def verify(origin, args, files, failures, browser=True):
         add("gate: right key is 302 + cookie", st == 302 and bool(cookie), f"{st} {cookie[:9]}...")
 
     st, h, page = fetch(origin + "/", cookie=cookie, limit=65536)
-    live_build, local_build = stamp_of(page, STAMP_PAGE), stamp_of((args.site / "index.html").read_bytes(), STAMP_PAGE)
+    live_build, local_build = stamp_of(page, STAMP_PAGE), build_stamp.stamp_of_html(args.site / "index.html")
     add("build: live page is the local build", live_build == local_build, f"{live_build} / {local_build}")
     add("page: 200 text/html", st == 200 and "text/html" in h.get("content-type", ""), f"{st} {h.get('content-type', '-')}")
     add("page: COOP/COEP allow threads",
@@ -348,9 +402,11 @@ def verify(origin, args, files, failures, browser=True):
 
     st, _, body = fetch(origin + "/" + MANIFEST, cookie=cookie, limit=1 << 22)
     try:
-        remote = (json.loads(body).get("files") or {}) if st == 200 else {}
+        remote_manifest = json.loads(body) if st == 200 else {}
     except ValueError:
-        remote = {}
+        remote_manifest = {}
+    remote = remote_manifest.get("files") or {}
+    manifest_alias = remote_manifest.get("alias") or {}
     add("manifest: served and complete", st == 200 and len(remote) == len(files) and sum(remote.values()) == sum(files.values()),
         f"{st} {len(remote)}/{len(files)} files")
 
@@ -368,9 +424,10 @@ def verify(origin, args, files, failures, browser=True):
         if (args.site / (name + ".br")).exists():
             st, h, body = fetch(f"{origin}/{name}", cookie=cookie, headers={"Accept-Encoding": "br"})
             back = subprocess.run(["brotli", "-d", "-c"], input=body, capture_output=True).stdout if st == 200 else b""
+            wasm_stamp = stamp_of(back, STAMP_WASM) if name.endswith(".wasm") else local_build
             add(f"{name}: br answer decodes to the local file",
-                st == 200 and h.get("content-encoding") == "br" and back == p.read_bytes(),
-                f"{st} {h.get('content-encoding', '-')} {len(body)}B on the wire, build {stamp_of(back, STAMP_WASM)}")
+                st == 200 and h.get("content-encoding") == "br" and back == p.read_bytes() and wasm_stamp == local_build,
+                f"{st} {h.get('content-encoding', '-')} {len(body)}B on the wire, build {wasm_stamp}")
 
     st, _, body = fetch(origin + "/room", cookie=cookie)
     add("room: /room answers 426 websocket only", st == 426 and b"websocket" in body.lower(), f"{st} {body.decode('utf-8', 'replace').strip()[:40]}")
@@ -379,6 +436,7 @@ def verify(origin, args, files, failures, browser=True):
         f"{st} {body.decode('utf-8', 'replace')[:60]}")
 
     key, size = max(files.items(), key=lambda kv: kv[1])
+    key = manifest_alias.get(key, key)   # an unpacked archive is served under its own name
     url = origin + "/PS3_GAME/" + "/".join(urllib.parse.quote(part) for part in key.split("/"))
     off, end = (size // 2 // BLOCK) * BLOCK, min((size // 2 // BLOCK) * BLOCK + BLOCK - 1, size - 1)
     st, h, body = fetch(url, headers={"Range": f"bytes={off}-{end}"}, cookie=cookie)
@@ -419,6 +477,7 @@ def main():
     p.add_argument("--origin", default=None)
     p.add_argument("--timeout", type=int, default=30)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("-q", "--quiet", action="store_true")
     args = p.parse_args()
 
     args.site = args.site or DEFAULT_SITE
@@ -427,24 +486,27 @@ def main():
     load_env()
     args.origin = (args.origin or default_origin()).rstrip("/")
     args.bucket = args.bucket or cfg_val("bucket_name", "fce")
-    global TIMEOUT
+    global TIMEOUT, QUIET
     TIMEOUT = args.timeout
+    QUIET = bool(args.quiet and args.dry_run)
 
-    if args.set_visibility and not args.dry_run:
+    if args.set_visibility:
         step("visibility")
         set_visibility(args.set_visibility, args.dry_run)
-        args.skip_verify = False
+        if not args.dry_run:
+            args.skip_verify = False
     wire_credentials(args.dry_run)
     if args.build:
         build(args, args.dry_run)
-    files = preflight(args)
+    files, stamp_info = preflight(args, dry=args.dry_run)
     ensure_bucket(args, args.dry_run)
+    upload_summary = None
     if not args.skip_upload:
         if args.only in ("all", "shell"):
             precompress(args, args.dry_run)
         if args.only in ("all", "disc", "manifest"):
             stage_brc(args, args.dry_run)
-        upload(args, args.dry_run)
+        upload_summary = upload(args, args.dry_run)
     workers_dev = None
     if not args.skip_worker:
         workers_dev = deploy_worker(args.dry_run)
@@ -463,6 +525,32 @@ def main():
     if failures:
         say("\n" + "\n".join(f"  - {l}" for l in failures))
         die(f"{len(failures)} live check(s) failed")
+    if not args.dry_run and not args.skip_verify:
+        receipt_path = ROOT / "qa-out/deploy-live/report.json"
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        receipt = {
+            "deployedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "origin": args.origin,
+            "stamp": stamp_info["page"],
+            "head": build_stamp.repo_head(ROOT),
+            "wasms": {
+                n: (args.site / n).resolve().stat().st_size
+                for n in ("f1ce.wasm", "f1ce_online.wasm")
+                if (args.site / n).exists()
+            },
+            "ok": True,
+        }
+        tmp = receipt_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(receipt_path)
+    if args.dry_run and args.quiet:
+        n_files, total_bytes = upload_summary if upload_summary is not None else (len(files), sum(files.values()))
+        print(
+            f"PASS deploy dry-run: {n_files} files ({total_bytes / (1 << 30):.2f} GiB), "
+            f"stamp={stamp_info['page']} ({stamp_info['note']})",
+            flush=True,
+        )
+        return
     say("\ndone. " + ("dry run: nothing changed." if args.dry_run else
                       "uploaded and deployed; live verification skipped." if args.skip_verify else "deployment verified live."))
 

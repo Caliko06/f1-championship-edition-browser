@@ -47,19 +47,24 @@ const press = async (key, hold) => {
     setTimeout(() => page.screenshot({ path: `${outDir}/${shotName(which)}-k${n}.jpg`, type: "jpeg", quality: 40 }).catch((e) => say(`${now()} [snap] ${e.message}`)), 1000);
   }
 };
+const quietKeyMs = +(process.env.QUIET_KEY_MS || 600);
+const quietScrMs = +(process.env.QUIET_SCR_MS || 400);
 const quiet = async () => {
   for (const end = Date.now() + 6000; Date.now() < end && !st.failure;) {
-    if (Date.now() - st.lastKeyAt > 1500 && Date.now() - st.lastScreenAt > 1000) return;
-    await sleep(100);
+    if (Date.now() - st.lastKeyAt > quietKeyMs && Date.now() - st.lastScreenAt > quietScrMs) return;
+    await sleep(50);
   }
 };
 const until = async (cond, secs, what) => {
-  for (const end = Date.now() + secs * 1000; Date.now() < end; await sleep(200)) { if (st.failure) return false; if (cond()) return true; }
+  for (const end = Date.now() + secs * 1000; Date.now() < end; await sleep(50)) { if (st.failure) return false; if (cond()) return true; }
   fail("stuck", { step: what }); return false;
 };
 const frozen = () => Date.now() - Math.max(st.lastPicChange, st.lastScreenAt) > STUCK_S * 1000;
+let picErr = 0;
 const sample = setInterval(async () => {
-  const b = await page.screenshot({ type: "jpeg", quality: 30, clip: { x: 0, y: 0, width: 1280, height: 720 } }).catch(() => null);
+  if (Date.now() - st.lastActivityAt < 5000) return;   // logs active: skip periodic CDP GPU readback stalls
+  const b = await page.screenshot({ type: "jpeg", quality: 30, clip: { x: 0, y: 0, width: 1280, height: 720 } })
+    .catch((e) => { if (!picErr++) say(`${now()} [sample] ${e.message}`); return null; });
   if (!b) return;
   const s = Buffer.from(b).toString("base64");
   if (s !== st.lastPic) { st.lastPic = s; st.lastPicChange = Date.now(); }
@@ -144,11 +149,24 @@ try {
   for (const step of expand(which)) {
     if (st.failure) break;
     say(`${now()} [step] ${step}`);
-    if (step.startsWith("@")) {
-      const re = new RegExp(step.slice(1)), from = st.screens.length, seen = () => st.screens.slice(from).some((s) => re.test(s.items.join("|")));
+    if (step === "@DoStartScreen" || step === "start") {
+      const end = Date.now() + (step === "@DoStartScreen" ? 12000 : STEP_S * 1000);
+      while (!st.startScreen && !offers()?.items.includes("LoadProfile") && !st.failure && Date.now() < end) {
+        if (frozen()) { fail("freeze", { step }); break; }
+        await sleep(100);
+      }
+      if (st.startScreen) await sleep(200);
+    }
+    else if (step === "savewait") {
+      const fromOut = st.outcomes.length;
+      if (!(await until(() => st.outcomes.slice(fromOut).includes("success") && offers()?.items.includes("SinglePlayer"), STEP_S, "savewait"))) break;
+      await sleep(800);
+    }
+    else if (step.startsWith("@")) {
+      const re = new RegExp(step.slice(1)), from = Math.max(0, st.screens.length - 1), seen = () => st.screens.slice(from).some((s) => re.test(s.items.join("|")));
       for (const end = Date.now() + STEP_S * 1000; !seen() && !st.failure;) {
         if (Date.now() > end) { fail("stuck", { step }); break; }
-        await quiet(); await sleep(1500); if (!seen()) await press("z");
+        await quiet(); await sleep(200); if (!seen()) await press("z");
       }
     }
     else if (step.startsWith("pick:")) { if (!(await pick(step.slice(5), STEP_S))) break; }
